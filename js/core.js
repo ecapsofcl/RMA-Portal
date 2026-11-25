@@ -1,0 +1,746 @@
+/*
+ * Netfox RMA Portal – business logic (shared).
+ * The SAME file runs in two places:
+ *   1. Google Apps Script backend (copied as Core.gs) – data lives in Google Sheets.
+ *   2. Browser demo mode – data lives in localStorage.
+ * It talks to storage only through the `db` adapter:
+ *   db.all(table) -> [rowObj]       db.insert(table, obj)
+ *   db.update(table, keyField, keyValue, patch)
+ *   db.remove(table, keyField, keyValue)
+ *   db.mail(to, subject, body)      db.uuid()
+ */
+var RMACore = (function () {
+  'use strict';
+
+  var SCHEMA = {
+    Users: ['username', 'name', 'role', 'email', 'passwordHash', 'active', 'createdAt'],
+    Sessions: ['token', 'username', 'expires'],
+    Requests: ['requestNo', 'createdAt', 'createdBy', 'receivedDate', 'receivedFrom', 'branch', 'noOfProducts', 'sentAt', 'acceptedBy'],
+    RMA: ['rmaNo', 'requestNo', 'status', 'createdAt', 'createdBy', 'receivedDate', 'receivedFrom', 'branch', 'customer',
+      'docType', 'docNo', 'category', 'model', 'serial', 'warranty', 'complaint', 'accReceived', 'accessories',
+      'rmaInBy', 'rmaInAt', 'rmaInReason',
+      'checkedDate', 'checkedBy', 'fullDeviceBurnt', 'mbStatus', 'smpsStatus', 'otherFault', 'spareAvailable', 'action', 'scrapReason',
+      'partReplaced', 'partModelSerial', 'partSource', 'faultyGoesTo', 'faultDescription', 'faultyPartSerial',
+      'unitModel', 'unitSerial', 'unitInvoice', 'unitDate', 'resolvedBy', 'resolvedAt',
+      'outStatus', 'outRequestedBy', 'outRequestedAt', 'outApprovedBy', 'outApprovedAt', 'outReason',
+      'returnDate', 'returnTo', 'dcNo', 'dispatchedBy', 'dispatchedAt',
+      'engineerClosed', 'coordinatorClosed', 'closedAt', 'updatedAt'],
+    Service: ['serviceId', 'rmaNo', 'status', 'createdAt', 'createdBy', 'productModelSerial', 'partType', 'partModelSerial',
+      'faultDescription', 'decidedBy', 'decidedAt', 'rejectReason', 'vendor', 'sendDate', 'sendDc',
+      'returnDate', 'vendorInvDc', 'serviceCharge', 'remarks', 'result', 'returnedBy'],
+    Stock: ['stockInId', 'type', 'receivedDate', 'invDc', 'partType', 'partModel', 'compatibleSwitch', 'qty', 'refNo', 'createdBy', 'createdAt'],
+    Scrap: ['scrapId', 'source', 'sourceNo', 'itemType', 'modelSerial', 'reason', 'receivedDate', 'status', 'createdBy', 'clearedBy', 'clearedAt'],
+    Masters: ['type', 'value', 'parent'],
+    Log: ['at', 'user', 'action', 'ref', 'detail']
+  };
+
+  var ROLES = { superadmin: 'Superadmin', rmahead: 'RMA Head', coordinator: 'Coordinator', engineer: 'Service Engineer' };
+
+  var S = {
+    DRAFT: 'Draft',
+    RMAIN: 'Pending RMA In',
+    RMAIN_REJ: 'RMA In Rejected',
+    DIAG: 'Pending Diagnosis',
+    WAIT_SPARE: 'Pending – Waiting for spare',
+    WAIT_SERVICE: 'Pending – Waiting part from service',
+    RES: 'Pending Resolution',
+    OUT: 'RMA Out',
+    OUT_REQ: 'Outward Requested',
+    OUT_REJ: 'Outward Rejected',
+    DISPATCH: 'Dispatch Pending',
+    CLOSED: 'Closed'
+  };
+
+  var ACT = {
+    RETURN: 'Return as-is',
+    SCRAP: 'Scrap',
+    REPAIR_STOCK: 'Repair – replace part from stock',
+    UNIT: 'Unit replacement',
+    WAIT_SPARE: 'Wait for spare (New)',
+    WAIT_SERVICE: 'Wait for part return from service',
+    REPAIR_CHARGE: 'Repair – chargeable'
+  };
+
+  var PENDING_ALERT_DAYS = 6;
+
+  var DEFAULT_MASTERS = {
+    Category: ['POE', 'SFP', 'MC', 'AP', 'PDU'],
+    'Model:POE': ['NFPOE-0604F-02F', 'NFPOE-0604G-02G', 'NFPOE-1008F-02G', 'NFPOE-1208G-02G02S', 'NFPOE-1816G-02S-WM', 'NFPOE-2824G-4COMBO-M', 'NFPOE-1008G-02S', 'NFPOE-1008G-02G', 'NFPOE-1008G-02G02S', 'NF-POE-2824G-02G02S-WM', 'NFPOE-2016G-02G02S-WM'],
+    'Model:SFP': ['NF-SFP-LX-3.3V', 'NF-SFP-LX-3.3V-HP', 'NF-DAC-10G-3M', 'NF-DAC-10G-3M-HP', 'NF-SFP-MM-SX-1GB', 'NF-SFP-10GB-LR', 'NF-SFP-MM-10GB-SR', 'NF-1310 LC-SFP', 'NF-1550 LC-SFP', 'NF-CU-1GB-MSA-RJ45 TX', 'NF-CU-10GB-MSA-RJ45 TX'],
+    'Model:MC': ['NF-MC-FE-SM-EXT', 'NF-MC-GE-SM-EXT', 'NF-MC-FE-MM-EXT', 'NF-MC-GE-MM-EXT', 'NF-MC-GE-SFP-EXT', 'NF-MC-FE-MM-ST-EXT', 'NF-MC-GE-SM-40-EXT', 'NF-MC-GE-SM-60-EXT', 'NF-MC-FE-SM-40-EXT', 'NF-MC-FE-SM-60-EXT', 'NF-MC-14CHASSIS', 'NF-MC-FE-1550SC', 'NF-MC-FE-1310SC', 'NF-MC-GE-1550SC', 'NF-MC-GE-1310SC'],
+    'Model:AP': ['NF-APWAC2100-V2'],
+    'Model:PDU': ['NF-PS-3S-5A', 'NF-PS-6S-5A', 'NF-PS-6S-5/15A-MCB', 'NF-PS-10S-5A', 'NF-PS-10S-5-15A-MCB', 'NF-PS-12S-5A', 'NF-PS-12S-5-15A-MCB'],
+    Branch: ['CBE', 'BLR', 'HYD', 'Cochin', 'Chennai'],
+    ReceivedFrom: ['Branch via stores', 'Customer direct', 'Sales team', 'Courier'],
+    DocType: ['DC', 'Invoice'],
+    Accessories: ['Adapter', 'Power cable', 'SFP module', 'Rack ears', 'Other'],
+    PartType: ['Board', 'SMPS', 'SFP', 'Other'],
+    OtherFault: ['None', 'SFP', 'Port', 'Fan', 'Hanging'],
+    Vendor: ['Kanini'],
+    ScrapReason: ['Full device burnt', 'Board dead', 'SMPS burnt', 'Spare not available', 'Not repairable (vendor)', 'Other']
+  };
+
+  /* ---------------- helpers ---------------- */
+  function nowIso() { return new Date().toISOString(); }
+  function today() { return nowIso().slice(0, 10); }
+  function str(v) { return v === null || v === undefined ? '' : String(v).trim(); }
+  function req(v, label) { if (!str(v)) throw new Error(label + ' is required'); return str(v); }
+  function oneOf(v, list, label) { if (list.indexOf(v) < 0) throw new Error(label + ': choose one of ' + list.join(' / ')); return v; }
+  function daysSince(d) {
+    if (!d) return 0;
+    var t = Date.parse(String(d).length === 10 ? d + 'T00:00:00' : d);
+    if (isNaN(t)) return 0;
+    return Math.max(0, Math.floor((Date.now() - t) / 86400000));
+  }
+  function find(db, table, field, value) {
+    var rows = db.all(table);
+    for (var i = 0; i < rows.length; i++) if (str(rows[i][field]) === str(value)) return rows[i];
+    return null;
+  }
+  function nextId(db, table, field, prefix) {
+    var year = new Date().getFullYear();
+    var p = prefix + '-' + year + '-';
+    var max = 0;
+    db.all(table).forEach(function (r) {
+      var v = str(r[field]);
+      if (v.indexOf(p) === 0) { var n = parseInt(v.slice(p.length), 10); if (n > max) max = n; }
+    });
+    return p + ('0000' + (max + 1)).slice(-4);
+  }
+  function log(db, user, action, ref, detail) {
+    db.insert('Log', { at: nowIso(), user: user ? user.username : '', action: action, ref: ref || '', detail: detail || '' });
+  }
+  function usersByRole(db, role) {
+    return db.all('Users').filter(function (u) { return u.role === role && str(u.active) !== 'false'; });
+  }
+  function emailsOf(list) { return list.map(function (u) { return str(u.email); }).filter(Boolean).join(','); }
+  function userEmail(db, username) { var u = find(db, 'Users', 'username', username); return u ? str(u.email) : ''; }
+  function mail(db, to, subject, body) {
+    if (!to) return;
+    try { db.mail(to, '[RMA Portal] ' + subject, body); } catch (e) { /* mail failure must not block work */ }
+  }
+  function patchRma(db, rmaNo, patch) {
+    patch.updatedAt = nowIso();
+    db.update('RMA', 'rmaNo', rmaNo, patch);
+  }
+  function getRma(db, rmaNo) {
+    var r = find(db, 'RMA', 'rmaNo', rmaNo);
+    if (!r) throw new Error('RMA ' + rmaNo + ' not found');
+    return r;
+  }
+  function mustStatus(r, list) {
+    if (list.indexOf(r.status) < 0) throw new Error(r.rmaNo + ' is "' + r.status + '" – this step is not allowed now');
+  }
+  function bool(v) { return v === true || str(v).toLowerCase() === 'true'; }
+  function addStock(db, user, type, partType, partModel, qty, refNo, extra) {
+    var row = {
+      stockInId: nextId(db, 'Stock', 'stockInId', 'STK'), type: type, receivedDate: today(), invDc: '',
+      partType: partType || '', partModel: partModel, compatibleSwitch: '', qty: qty, refNo: refNo || '',
+      createdBy: user ? user.username : 'system', createdAt: nowIso()
+    };
+    for (var k in (extra || {})) row[k] = extra[k];
+    db.insert('Stock', row);
+    return row;
+  }
+  function addScrap(db, user, source, sourceNo, itemType, modelSerial, reason) {
+    var row = {
+      scrapId: nextId(db, 'Scrap', 'scrapId', 'SCR'), source: source, sourceNo: sourceNo, itemType: itemType,
+      modelSerial: modelSerial, reason: req(reason, 'Scrap reason'), receivedDate: today(), status: 'Pending',
+      createdBy: user.username, clearedBy: '', clearedAt: ''
+    };
+    db.insert('Scrap', row);
+    return row;
+  }
+  function addService(db, user, r, partType, partModelSerial, fault) {
+    var row = {
+      serviceId: nextId(db, 'Service', 'serviceId', 'SRV'), rmaNo: r ? r.rmaNo : '', status: 'Requested', createdAt: nowIso(),
+      createdBy: user.username, productModelSerial: r ? (r.model + ' · ' + r.serial) : '', partType: partType || '',
+      partModelSerial: partModelSerial || '', faultDescription: req(fault, 'Fault description'), decidedBy: '', decidedAt: '',
+      rejectReason: '', vendor: '', sendDate: '', sendDc: '', returnDate: '', vendorInvDc: '', serviceCharge: '', remarks: '',
+      result: '', returnedBy: ''
+    };
+    db.insert('Service', row);
+    return row;
+  }
+
+  /* ---- SHA-256 (sync, pure JS) for password hashing in both environments ---- */
+  function sha256(ascii) {
+    function rr(v, a) { return (v >>> a) | (v << (32 - a)); }
+    var mp = Math.pow, mw = mp(2, 32), result = '', words = [], i, j;
+    var asciiBitLength = ascii.length * 8, hash = [], k = [], primeCounter = 0, isComposite = {};
+    for (var candidate = 2; primeCounter < 64; candidate++) {
+      if (!isComposite[candidate]) {
+        for (i = 0; i < 313; i += candidate) isComposite[i] = candidate;
+        hash[primeCounter] = (mp(candidate, 0.5) * mw) | 0;
+        k[primeCounter++] = (mp(candidate, 1 / 3) * mw) | 0;
+      }
+    }
+    hash = hash.slice(0, 8);
+    ascii = unescape(encodeURIComponent(ascii)); asciiBitLength = ascii.length * 8;
+    ascii += '\x80';
+    while (ascii.length % 64 - 56) ascii += '\x00';
+    for (i = 0; i < ascii.length; i++) { j = ascii.charCodeAt(i); words[i >> 2] |= j << ((3 - i) % 4) * 8; }
+    words[words.length] = ((asciiBitLength / mw) | 0);
+    words[words.length] = (asciiBitLength);
+    for (j = 0; j < words.length;) {
+      var w = words.slice(j, j += 16), oldHash = hash;
+      hash = hash.slice(0, 8);
+      for (i = 0; i < 64; i++) {
+        var w15 = w[i - 15], w2 = w[i - 2], a = hash[0], e = hash[4];
+        var temp1 = hash[7] + (rr(e, 6) ^ rr(e, 11) ^ rr(e, 25)) + ((e & hash[5]) ^ ((~e) & hash[6])) + k[i] +
+          (w[i] = (i < 16) ? w[i] : (w[i - 16] + (rr(w15, 7) ^ rr(w15, 18) ^ (w15 >>> 3)) + w[i - 7] + (rr(w2, 17) ^ rr(w2, 19) ^ (w2 >>> 10))) | 0);
+        var temp2 = (rr(a, 2) ^ rr(a, 13) ^ rr(a, 22)) + ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
+        hash = [(temp1 + temp2) | 0].concat(hash);
+        hash[4] = (hash[4] + temp1) | 0;
+        hash.length = 8;
+      }
+      for (i = 0; i < 8; i++) hash[i] = (hash[i] + oldHash[i]) | 0;
+    }
+    for (i = 0; i < 8; i++) for (j = 3; j + 1; j--) { var b = (hash[i] >> (j * 8)) & 255; result += ((b < 16) ? 0 : '') + b.toString(16); }
+    return result;
+  }
+  function hashPw(username, pw) { return sha256('netfox-rma:' + str(username).toLowerCase() + ':' + pw); }
+
+  /* ---------------- auth ---------------- */
+  function login(db, d) {
+    var u = find(db, 'Users', 'username', str(d.username).toLowerCase());
+    if (!u || str(u.active) === 'false' || u.passwordHash !== hashPw(d.username, str(d.password))) throw new Error('Wrong username or password');
+    var token = db.uuid();
+    var exp = new Date(Date.now() + 12 * 3600 * 1000).toISOString();
+    db.insert('Sessions', { token: token, username: u.username, expires: exp });
+    log(db, u, 'login', '', '');
+    return { token: token, user: publicUser(u) };
+  }
+  function auth(db, token) {
+    if (!token) throw new Error('Please log in');
+    var s = find(db, 'Sessions', 'token', token);
+    if (!s || Date.parse(s.expires) < Date.now()) throw new Error('Session expired – please log in again');
+    var u = find(db, 'Users', 'username', s.username);
+    if (!u || str(u.active) === 'false') throw new Error('User disabled');
+    return u;
+  }
+  function publicUser(u) { return { username: u.username, name: u.name, role: u.role, roleName: ROLES[u.role] || u.role, email: u.email }; }
+
+  /* ---------------- visibility ---------------- */
+  function seesAll(u) { return u.role === 'superadmin' || u.role === 'rmahead'; }
+  function ownRma(u, r) {
+    if (seesAll(u)) return true;
+    if (u.role === 'coordinator') return r.createdBy === u.username || r.dispatchedBy === u.username || r.outApprovedBy === u.username;
+    if (u.role === 'engineer') return [r.rmaInBy, r.checkedBy, r.resolvedBy, r.outRequestedBy].indexOf(u.username) >= 0;
+    return false;
+  }
+  function withAge(r) {
+    var o = {}; for (var k in r) o[k] = r[k];
+    o.ageDays = daysSince(r.receivedDate || r.createdAt);
+    return o;
+  }
+  function isOpen(r) { return r.status !== S.CLOSED && r.status !== S.DRAFT; }
+
+  /* ---------------- diagnosis rules ---------------- */
+  function allowedActions(d) {
+    if (d.fullDeviceBurnt === 'Yes') return [ACT.RETURN, ACT.SCRAP];
+    var anyIssue = d.mbStatus === 'Issue' || d.smpsStatus === 'Issue' || (d.otherFault && d.otherFault !== 'None');
+    if (!anyIssue) return [ACT.RETURN];
+    if (d.warranty === 'Under warranty') return d.spareAvailable === 'Yes' ? [ACT.REPAIR_STOCK] : [ACT.UNIT, ACT.WAIT_SPARE, ACT.WAIT_SERVICE];
+    return d.spareAvailable === 'Yes' ? [ACT.REPAIR_CHARGE] : [ACT.RETURN, ACT.SCRAP];
+  }
+
+  /* ---------------- actions ---------------- */
+  var A = {};
+
+  A.bootstrap = { run: function (db, u) {
+    var masters = {};
+    db.all('Masters').forEach(function (m) {
+      var key = m.parent ? m.type + ':' + m.parent : m.type;
+      (masters[key] = masters[key] || []).push(m.value);
+    });
+    var engineers = usersByRole(db, 'engineer').map(function (x) { return { username: x.username, name: x.name }; });
+    var coords = usersByRole(db, 'coordinator').map(function (x) { return { username: x.username, name: x.name }; });
+    return { user: publicUser(u), masters: masters, engineers: engineers, coordinators: coords, counts: navCounts(db, u),
+      constants: { S: S, ACT: ACT, ROLES: ROLES, PENDING_ALERT_DAYS: PENDING_ALERT_DAYS } };
+  } };
+
+  function navCounts(db, u) {
+    var rma = db.all('RMA'), svc = db.all('Service'), c = {};
+    function n(f) { return rma.filter(f).length; }
+    if (u.role === 'coordinator' || u.role === 'superadmin') {
+      c.inward = n(function (r) { return (r.status === S.DRAFT || r.status === S.RMAIN_REJ) && (u.role === 'superadmin' || r.createdBy === u.username); });
+      c.dispatch = n(function (r) { return r.status === S.OUT_REQ || r.status === S.DISPATCH; });
+      c.service = svc.filter(function (s) { return s.status === 'Requested' || s.status === 'Approved' || s.status === 'At vendor'; }).length;
+    }
+    if (u.role === 'engineer' || u.role === 'superadmin') {
+      c.rmain = n(function (r) { return r.status === S.RMAIN; });
+      c.diagnosis = n(function (r) { return [S.DIAG, S.WAIT_SPARE, S.WAIT_SERVICE].indexOf(r.status) >= 0; });
+      c.resolution = n(function (r) { return r.status === S.RES; });
+      c.rmaout = n(function (r) { return r.status === S.OUT || r.status === S.OUT_REJ; });
+      c.scrap = db.all('Scrap').filter(function (s) { return s.status === 'Pending'; }).length;
+    }
+    return c;
+  }
+
+  A.dashboard = { run: function (db, u) {
+    var rows = db.all('RMA').filter(function (r) { return r.status !== S.DRAFT && ownRma(u, r); }).map(withAge);
+    var open = rows.filter(isOpen);
+    var byStatus = {};
+    open.forEach(function (r) { byStatus[r.status] = (byStatus[r.status] || 0) + 1; });
+    var ageing = { '0–10 days': 0, '11–20 days': 0, '21–30 days': 0, '30+ days': 0 };
+    open.forEach(function (r) {
+      var a = r.ageDays;
+      ageing[a <= 10 ? '0–10 days' : a <= 20 ? '11–20 days' : a <= 30 ? '21–30 days' : '30+ days']++;
+    });
+    var svc = db.all('Service'), scrap = db.all('Scrap');
+    var stock = stockSummary(db);
+    var over = open.filter(function (r) { return r.ageDays > PENDING_ALERT_DAYS; })
+      .sort(function (a, b) { return b.ageDays - a.ageDays; }).slice(0, 15);
+    return {
+      kpi: {
+        open: open.length,
+        over6: open.filter(function (r) { return r.ageDays > PENDING_ALERT_DAYS; }).length,
+        closedThisMonth: rows.filter(function (r) { return r.status === S.CLOSED && str(r.closedAt).slice(0, 7) === today().slice(0, 7); }).length,
+        atVendor: svc.filter(function (s) { return s.status === 'At vendor'; }).length,
+        scrapPending: scrap.filter(function (s) { return s.status === 'Pending'; }).length,
+        waitingSpare: open.filter(function (r) { return r.status === S.WAIT_SPARE || r.status === S.WAIT_SERVICE; }).length
+      },
+      byStatus: byStatus, ageing: ageing, over6: over, stock: stock.slice(0, 8), counts: navCounts(db, u)
+    };
+  } };
+
+  /* ----- Product Inward (coordinator) ----- */
+  A['inward.saveDraft'] = { roles: ['coordinator'], run: function (db, u, d) {
+    var b = d.batch || {};
+    req(b.receivedDate, 'Received date'); req(b.receivedFrom, 'Received from'); req(b.branch, 'Branch');
+    var products = d.products || [];
+    if (!products.length) throw new Error('Add at least one product');
+    var created = [];
+    products.forEach(function (p, i) {
+      var label = 'Product ' + (i + 1) + ': ';
+      ['customer', 'docType', 'docNo', 'category', 'model', 'serial', 'warranty', 'complaint'].forEach(function (f) {
+        if (!str(p[f])) throw new Error(label + f.replace(/([A-Z])/g, ' $1').toLowerCase() + ' is required');
+      });
+      if (p.accReceived === 'Yes' && !str(p.accessories)) throw new Error(label + 'select the accessories received');
+    });
+    products.forEach(function (p) {
+      var rmaNo = nextId(db, 'RMA', 'rmaNo', 'RMA');
+      var row = {};
+      SCHEMA.RMA.forEach(function (c) { row[c] = ''; });
+      row.rmaNo = rmaNo; row.status = S.DRAFT; row.createdAt = nowIso(); row.createdBy = u.username;
+      row.receivedDate = b.receivedDate; row.receivedFrom = b.receivedFrom; row.branch = b.branch;
+      ['customer', 'docType', 'docNo', 'category', 'model', 'serial', 'warranty', 'complaint'].forEach(function (f) { row[f] = str(p[f]); });
+      row.accReceived = p.accReceived === 'Yes' ? 'Yes' : 'No';
+      row.accessories = row.accReceived === 'Yes' ? str(p.accessories) : '';
+      row.updatedAt = nowIso();
+      db.insert('RMA', row);
+      created.push(rmaNo);
+    });
+    log(db, u, 'inward.draft', created.join(','), created.length + ' product(s)');
+    return { created: created };
+  } };
+
+  A['inward.requestList'] = { roles: ['coordinator'], run: function (db, u) {
+    return db.all('RMA').filter(function (r) {
+      return (r.status === S.DRAFT || r.status === S.RMAIN_REJ) && (u.role === 'superadmin' || r.createdBy === u.username);
+    });
+  } };
+
+  A['inward.update'] = { roles: ['coordinator'], run: function (db, u, d) {
+    var r = getRma(db, d.rmaNo); mustStatus(r, [S.DRAFT, S.RMAIN_REJ]);
+    var allowed = ['customer', 'docType', 'docNo', 'category', 'model', 'serial', 'warranty', 'complaint', 'accReceived', 'accessories', 'receivedDate', 'receivedFrom', 'branch'];
+    var p = {}; allowed.forEach(function (f) { if (d.fields && f in d.fields) p[f] = str(d.fields[f]); });
+    if (p.accReceived === 'No') p.accessories = '';
+    patchRma(db, r.rmaNo, p); log(db, u, 'inward.update', r.rmaNo, '');
+    return { ok: true };
+  } };
+
+  A['inward.delete'] = { roles: ['coordinator'], run: function (db, u, d) {
+    var r = getRma(db, d.rmaNo); mustStatus(r, [S.DRAFT]);
+    db.remove('RMA', 'rmaNo', r.rmaNo); log(db, u, 'inward.delete', r.rmaNo, '');
+    return { ok: true };
+  } };
+
+  A['inward.send'] = { roles: ['coordinator'], run: function (db, u, d) {
+    var list = (d.rmaNos || []).map(function (n) { return getRma(db, n); });
+    if (!list.length) throw new Error('Select at least one product');
+    list.forEach(function (r) { mustStatus(r, [S.DRAFT, S.RMAIN_REJ]); });
+    var drafts = list.filter(function (r) { return r.status === S.DRAFT; });
+    var resub = list.filter(function (r) { return r.status === S.RMAIN_REJ; });
+    var reqNo = '';
+    if (drafts.length) {
+      reqNo = nextId(db, 'Requests', 'requestNo', 'REQ');
+      var f = drafts[0];
+      db.insert('Requests', { requestNo: reqNo, createdAt: nowIso(), createdBy: u.username, receivedDate: f.receivedDate,
+        receivedFrom: f.receivedFrom, branch: f.branch, noOfProducts: drafts.length, sentAt: nowIso(), acceptedBy: '' });
+      drafts.forEach(function (r) { patchRma(db, r.rmaNo, { requestNo: reqNo, status: S.RMAIN }); });
+    }
+    resub.forEach(function (r) { patchRma(db, r.rmaNo, { status: S.RMAIN, rmaInReason: '' }); });
+    var body = 'New RMA request from ' + u.name + '\n\n' + list.map(function (r) {
+      return (r.requestNo || reqNo) + ' · ' + r.rmaNo + ' · ' + r.model + ' · ' + r.serial; }).join('\n') +
+      '\n\nPlease check the products and approve them in RMA In.';
+    mail(db, emailsOf(usersByRole(db, 'engineer')), 'New request ' + (reqNo || 'resubmitted') + ' (' + list.length + ' RMA)', body);
+    log(db, u, 'inward.send', reqNo, list.map(function (r) { return r.rmaNo; }).join(','));
+    return { requestNo: reqNo, count: list.length };
+  } };
+
+  /* ----- RMA In (engineer) ----- */
+  A['rmain.list'] = { roles: ['engineer'], run: function (db) {
+    var reqs = {};
+    db.all('Requests').forEach(function (q) { reqs[q.requestNo] = q; });
+    var groups = {};
+    db.all('RMA').filter(function (r) { return r.status === S.RMAIN; }).forEach(function (r) {
+      var g = groups[r.requestNo] = groups[r.requestNo] || { request: reqs[r.requestNo] || { requestNo: r.requestNo }, items: [] };
+      g.items.push(r);
+    });
+    return Object.keys(groups).sort().map(function (k) { return groups[k]; });
+  } };
+
+  A['rmain.decide'] = { roles: ['engineer'], run: function (db, u, d) {
+    var r = getRma(db, d.rmaNo); mustStatus(r, [S.RMAIN]);
+    if (d.approve) {
+      patchRma(db, r.rmaNo, { status: S.DIAG, rmaInBy: u.username, rmaInAt: nowIso(), rmaInReason: '' });
+      var q = find(db, 'Requests', 'requestNo', r.requestNo);
+      if (q && str(q.acceptedBy).split(',').indexOf(u.username) < 0) {
+        db.update('Requests', 'requestNo', q.requestNo, { acceptedBy: str(q.acceptedBy) ? q.acceptedBy + ',' + u.username : u.username });
+      }
+      log(db, u, 'rmain.approve', r.rmaNo, '');
+    } else {
+      var reason = req(d.reason, 'Reject reason');
+      patchRma(db, r.rmaNo, { status: S.RMAIN_REJ, rmaInBy: u.username, rmaInAt: nowIso(), rmaInReason: reason });
+      mail(db, userEmail(db, r.createdBy), 'RMA In rejected: ' + r.rmaNo,
+        r.rmaNo + ' (' + r.model + ' · ' + r.serial + ') was rejected by ' + u.name + '.\nReason: ' + reason + '\n\nPlease correct and resubmit from the Request screen.');
+      log(db, u, 'rmain.reject', r.rmaNo, reason);
+    }
+    return { ok: true };
+  } };
+
+  /* ----- Diagnosis (engineer) ----- */
+  A['diag.list'] = { roles: ['engineer'], run: function (db) {
+    return db.all('RMA').filter(function (r) { return [S.DIAG, S.WAIT_SPARE, S.WAIT_SERVICE].indexOf(r.status) >= 0; }).map(withAge);
+  } };
+
+  A['diag.save'] = { roles: ['engineer'], run: function (db, u, d) {
+    var r = getRma(db, d.rmaNo); mustStatus(r, [S.DIAG, S.WAIT_SPARE, S.WAIT_SERVICE]);
+    var f = d.fields || {};
+    var x = { fullDeviceBurnt: oneOf(str(f.fullDeviceBurnt), ['Yes', 'No'], 'Full Device Burnt'), warranty: r.warranty };
+    req(f.checkedDate, 'Checked date');
+    if (x.fullDeviceBurnt === 'No') {
+      x.mbStatus = oneOf(str(f.mbStatus), ['Working', 'Issue'], 'Motherboard status');
+      x.smpsStatus = oneOf(str(f.smpsStatus), ['Working', 'Issue'], 'SMPS status');
+      x.otherFault = req(f.otherFault, 'Other fault');
+      var anyIssue = x.mbStatus === 'Issue' || x.smpsStatus === 'Issue' || x.otherFault !== 'None';
+      x.spareAvailable = anyIssue ? oneOf(str(f.spareAvailable), ['Yes', 'No'], 'Spare available') : '';
+    } else { x.mbStatus = ''; x.smpsStatus = ''; x.otherFault = ''; x.spareAvailable = ''; }
+    var allowed = allowedActions(x);
+    var action = oneOf(str(f.action), allowed, 'Action');
+    var patch = { checkedDate: str(f.checkedDate), checkedBy: u.username, fullDeviceBurnt: x.fullDeviceBurnt, mbStatus: x.mbStatus,
+      smpsStatus: x.smpsStatus, otherFault: x.otherFault, spareAvailable: x.spareAvailable, action: action, scrapReason: '' };
+    if (action === ACT.RETURN) { patch.status = S.OUT; patch.outStatus = 'Ready to dispatch'; }
+    else if (action === ACT.SCRAP) {
+      patch.scrapReason = req(f.scrapReason, 'Scrap reason');
+      patch.status = S.OUT; patch.outStatus = 'Scrap';
+      addScrap(db, u, 'RMA', r.rmaNo, 'Device', r.model + ' · ' + r.serial, patch.scrapReason);
+    }
+    else if (action === ACT.WAIT_SPARE) patch.status = S.WAIT_SPARE;
+    else if (action === ACT.WAIT_SERVICE) patch.status = S.WAIT_SERVICE;
+    else patch.status = S.RES;
+    patchRma(db, r.rmaNo, patch);
+    log(db, u, 'diag.save', r.rmaNo, action);
+    return { status: patch.status };
+  } };
+
+  /* ----- Resolution (engineer) ----- */
+  A['res.list'] = { roles: ['engineer'], run: function (db) {
+    return db.all('RMA').filter(function (r) { return r.status === S.RES; }).map(withAge);
+  } };
+
+  A['res.save'] = { roles: ['engineer'], run: function (db, u, d) {
+    var r = getRma(db, d.rmaNo); mustStatus(r, [S.RES]);
+    var f = d.fields || {}, p = { resolvedBy: u.username, resolvedAt: nowIso() };
+    if (r.action === ACT.UNIT) {
+      p.unitModel = req(f.unitModel, 'Unit replacement model');
+      p.outStatus = 'Unit replacement';
+    } else {
+      p.partReplaced = oneOf(str(f.partReplaced), ['Board', 'SMPS', 'SFP'], 'Part replaced');
+      p.partModelSerial = req(f.partModelSerial, 'Part model + serial');
+      p.partSource = oneOf(str(f.partSource), ['New', 'Standby'], 'Part source');
+      p.faultyGoesTo = oneOf(str(f.faultyGoesTo), ['Service', 'Scrap'], 'Faulty part goes to');
+      p.faultDescription = req(f.faultDescription, 'Fault description');
+      p.faultyPartSerial = req(f.faultyPartSerial, 'Faulty part model + serial / PCB no');
+      p.outStatus = 'Ready to dispatch';
+      if (p.partSource === 'Standby') {
+        addStock(db, u, 'Issued', p.partReplaced, str(f.stockPartModel) || p.partModelSerial, -1, r.rmaNo);
+      }
+      if (p.faultyGoesTo === 'Service') addService(db, u, r, p.partReplaced, p.faultyPartSerial, p.faultDescription);
+      else addScrap(db, u, 'RMA', r.rmaNo, p.partReplaced, p.faultyPartSerial, p.faultDescription);
+    }
+    p.status = S.OUT;
+    patchRma(db, r.rmaNo, p);
+    log(db, u, 'res.complete', r.rmaNo, r.action);
+    return { ok: true };
+  } };
+
+  /* ----- RMA Out (engineer) ----- */
+  A['out.list'] = { roles: ['engineer'], run: function (db) {
+    return db.all('RMA').filter(function (r) { return r.status === S.OUT || r.status === S.OUT_REJ; }).map(withAge);
+  } };
+
+  A['out.request'] = { roles: ['engineer'], run: function (db, u, d) {
+    var items = d.items || [];
+    if (!items.length) throw new Error('Select at least one RMA');
+    var byCoord = {};
+    items.forEach(function (it) {
+      var r = getRma(db, it.rmaNo); mustStatus(r, [S.OUT, S.OUT_REJ]);
+      var st = oneOf(str(it.outStatus) || r.outStatus, ['Ready to dispatch', 'Unit replacement', 'Scrap', 'Service'], 'Status');
+      patchRma(db, r.rmaNo, { status: S.OUT_REQ, outStatus: st, outRequestedBy: u.username, outRequestedAt: nowIso(), outReason: '' });
+      (byCoord[r.createdBy] = byCoord[r.createdBy] || []).push(r.rmaNo + ' · ' + r.model + ' · ' + st);
+    });
+    Object.keys(byCoord).forEach(function (c) {
+      mail(db, userEmail(db, c), 'Outward request from ' + u.name,
+        'Please check the material and approve in Product Dispatch:\n\n' + byCoord[c].join('\n'));
+    });
+    log(db, u, 'out.request', items.map(function (i) { return i.rmaNo; }).join(','), '');
+    return { count: items.length };
+  } };
+
+  /* ----- Product Dispatch (coordinator) ----- */
+  A['disp.lists'] = { roles: ['coordinator'], run: function (db) {
+    var rows = db.all('RMA').map(withAge);
+    return {
+      outward: rows.filter(function (r) { return r.status === S.OUT_REQ; }),
+      pending: rows.filter(function (r) { return r.status === S.DISPATCH; })
+    };
+  } };
+
+  A['disp.decide'] = { roles: ['coordinator'], run: function (db, u, d) {
+    var r = getRma(db, d.rmaNo); mustStatus(r, [S.OUT_REQ]);
+    if (d.approve) {
+      patchRma(db, r.rmaNo, { status: S.DISPATCH, outApprovedBy: u.username, outApprovedAt: nowIso(), engineerClosed: 'true' });
+      log(db, u, 'disp.approve', r.rmaNo, '');
+    } else {
+      var reason = req(d.reason, 'Reject reason');
+      patchRma(db, r.rmaNo, { status: S.OUT_REJ, outApprovedBy: u.username, outApprovedAt: nowIso(), outReason: reason });
+      mail(db, userEmail(db, r.outRequestedBy), 'Outward rejected: ' + r.rmaNo, r.rmaNo + ' was rejected by ' + u.name + '.\nReason: ' + reason + '\n\nPlease rectify and resubmit from RMA Out.');
+      log(db, u, 'disp.reject', r.rmaNo, reason);
+    }
+    return { ok: true };
+  } };
+
+  A['disp.save'] = { roles: ['coordinator'], run: function (db, u, d) {
+    var r = getRma(db, d.rmaNo); mustStatus(r, [S.DISPATCH]);
+    var f = d.fields || {};
+    var scrapped = r.outStatus === 'Scrap';
+    var p = { returnDate: scrapped ? str(f.returnDate) : req(f.returnDate, 'Return date'),
+      returnTo: scrapped ? 'Scrapped – not returned' : (str(f.returnTo) || (r.receivedFrom + ' · ' + r.branch)),
+      dcNo: scrapped ? str(f.dcNo) : req(f.dcNo, 'DC no'), dispatchedBy: u.username, dispatchedAt: nowIso(), coordinatorClosed: 'true' };
+    if (r.action === ACT.UNIT || r.outStatus === 'Unit replacement') {
+      p.unitSerial = req(f.unitSerial, 'Replaced unit serial no');
+      p.unitInvoice = req(f.unitInvoice, 'Invoice no');
+      p.unitDate = req(f.unitDate, 'Date');
+    }
+    if (bool(r.engineerClosed)) { p.status = S.CLOSED; p.closedAt = nowIso(); }
+    patchRma(db, r.rmaNo, p);
+    log(db, u, 'disp.close', r.rmaNo, p.dcNo);
+    return { status: p.status || r.status };
+  } };
+
+  /* ----- Service Entry (coordinator) ----- */
+  A['svc.list'] = { roles: ['coordinator', 'rmahead', 'engineer'], run: function (db) {
+    return db.all('Service').map(function (s) { var o = {}; for (var k in s) o[k] = s[k];
+      o.daysAtVendor = s.sendDate ? daysSince(s.sendDate) - (s.returnDate ? daysSince(s.returnDate) : 0) : ''; return o; });
+  } };
+
+  A['svc.decide'] = { roles: ['coordinator'], run: function (db, u, d) {
+    var s = find(db, 'Service', 'serviceId', d.serviceId); if (!s) throw new Error('Service ID not found');
+    if (s.status !== 'Requested') throw new Error(s.serviceId + ' is already ' + s.status);
+    if (d.approve) db.update('Service', 'serviceId', s.serviceId, { status: 'Approved', decidedBy: u.username, decidedAt: nowIso() });
+    else {
+      var reason = req(d.reason, 'Reject reason');
+      db.update('Service', 'serviceId', s.serviceId, { status: 'Rejected', decidedBy: u.username, decidedAt: nowIso(), rejectReason: reason });
+      mail(db, userEmail(db, s.createdBy), 'Service request rejected: ' + s.serviceId, s.serviceId + ' (' + s.partModelSerial + ') was rejected.\nReason: ' + reason);
+    }
+    log(db, u, d.approve ? 'svc.approve' : 'svc.reject', s.serviceId, d.reason || '');
+    return { ok: true };
+  } };
+
+  A['svc.newOut'] = { roles: ['coordinator'], run: function (db, u, d) {
+    var f = d.fields || {};
+    var row = addService(db, u, null, req(f.partType, 'Part type'), req(f.partModelSerial, 'Part model + serial / PCB no'), f.faultDescription);
+    db.update('Service', 'serviceId', row.serviceId, { productModelSerial: str(f.productModelSerial), status: 'Approved', decidedBy: u.username, decidedAt: nowIso() });
+    log(db, u, 'svc.newOut', row.serviceId, '');
+    return { serviceId: row.serviceId };
+  } };
+
+  A['svc.send'] = { roles: ['coordinator'], run: function (db, u, d) {
+    var ids = d.ids || []; if (!ids.length) throw new Error('Tick at least one part');
+    var vendor = req(d.vendor, 'Vendor'), sendDate = req(d.sendDate, 'Send date'), dc = req(d.dcNo, 'DC no');
+    ids.forEach(function (id) {
+      var s = find(db, 'Service', 'serviceId', id); if (!s || s.status !== 'Approved') throw new Error(id + ' is not ready to send');
+      db.update('Service', 'serviceId', id, { status: 'At vendor', vendor: vendor, sendDate: sendDate, sendDc: dc });
+    });
+    log(db, u, 'svc.send', ids.join(','), vendor + ' · ' + dc);
+    return { count: ids.length };
+  } };
+
+  A['svc.return'] = { roles: ['coordinator'], run: function (db, u, d) {
+    var s = find(db, 'Service', 'serviceId', d.serviceId); if (!s) throw new Error('Service ID not found');
+    if (s.status !== 'At vendor') throw new Error(s.serviceId + ' is not at the vendor');
+    var result = oneOf(str(d.result), ['Working', 'Scrap', 'Still at vendor'], 'Result');
+    if (result === 'Still at vendor') return { status: 'At vendor' };
+    var p = { returnDate: req(d.returnDate, 'Return date'), vendorInvDc: req(d.vendorInvDc, 'Vendor Inv / DC no'),
+      remarks: str(d.remarks), result: result, returnedBy: u.username };
+    if (result === 'Working') {
+      p.serviceCharge = str(d.serviceCharge); p.status = 'Closed – Working';
+      addStock(db, u, 'Serviced', s.partType, s.partModelSerial, 1, s.serviceId, { invDc: p.vendorInvDc });
+    } else {
+      p.serviceCharge = ''; p.status = 'Closed – Scrap';
+      addScrap(db, u, 'Service', s.serviceId, s.partType || 'Part', s.partModelSerial, req(d.remarks, 'Remarks (scrap reason)'));
+    }
+    db.update('Service', 'serviceId', s.serviceId, p);
+    log(db, u, 'svc.return', s.serviceId, result);
+    return { status: p.status };
+  } };
+
+  /* ----- Stock (engineer) ----- */
+  function stockSummary(db) {
+    var m = {};
+    db.all('Stock').forEach(function (s) {
+      var k = str(s.partModel) || '(unspecified)';
+      var o = m[k] = m[k] || { partModel: k, partType: s.partType, compatibleSwitch: s.compatibleSwitch || '', New: 0, Serviced: 0, Issued: 0, balance: 0 };
+      var q = Number(s.qty) || 0;
+      if (s.type === 'New') o.New += q; else if (s.type === 'Serviced') o.Serviced += q; else o.Issued += -q;
+      o.balance += q;
+      if (s.compatibleSwitch) o.compatibleSwitch = s.compatibleSwitch;
+    });
+    return Object.keys(m).map(function (k) { return m[k]; }).sort(function (a, b) { return a.partModel < b.partModel ? -1 : 1; });
+  }
+  A['stock.add'] = { roles: ['engineer'], run: function (db, u, d) {
+    var f = d.fields || {};
+    var qty = parseInt(f.qty, 10); if (!(qty > 0)) throw new Error('Qty must be 1 or more');
+    var row = addStock(db, u, 'New', req(f.partType, 'Part type'), req(f.partModel, 'Part model / PCB version'), qty, '', {
+      receivedDate: req(f.receivedDate, 'Received date'), invDc: req(f.invDc, 'Received Inv / DC no'), compatibleSwitch: req(f.compatibleSwitch, 'Compatible switch') });
+    log(db, u, 'stock.add', row.stockInId, qty + ' × ' + row.partModel);
+    return { stockInId: row.stockInId };
+  } };
+  A['stock.report'] = { roles: ['engineer', 'rmahead', 'coordinator'], run: function (db) {
+    return { summary: stockSummary(db), entries: db.all('Stock').slice().reverse().slice(0, 200) };
+  } };
+
+  /* ----- Scrap (engineer) ----- */
+  A['scrap.list'] = { roles: ['engineer', 'rmahead', 'coordinator'], run: function (db, u, d) {
+    return db.all('Scrap').filter(function (s) { return d && d.all ? true : s.status === 'Pending'; });
+  } };
+  A['scrap.update'] = { roles: ['engineer'], run: function (db, u, d) {
+    var s = find(db, 'Scrap', 'scrapId', d.scrapId); if (!s) throw new Error('Scrap ID not found');
+    db.update('Scrap', 'scrapId', s.scrapId, { itemType: req(d.itemType, 'Item type'), reason: req(d.reason, 'Scrap reason') });
+    return { ok: true };
+  } };
+  A['scrap.clear'] = { roles: ['engineer'], run: function (db, u, d) {
+    var ids = d.ids || []; if (!ids.length) throw new Error('Tick the disposed items first');
+    ids.forEach(function (id) { db.update('Scrap', 'scrapId', id, { status: 'Cleared', clearedBy: u.username, clearedAt: nowIso() }); });
+    log(db, u, 'scrap.clear', ids.join(','), '');
+    return { count: ids.length };
+  } };
+
+  /* ----- Case view, reports ----- */
+  A['rma.get'] = { run: function (db, u, d) {
+    var r = getRma(db, d.rmaNo);
+    if (!ownRma(u, r) && u.role !== 'engineer' && u.role !== 'coordinator') throw new Error('Not allowed');
+    return { rma: withAge(r), service: db.all('Service').filter(function (s) { return s.rmaNo === r.rmaNo; }),
+      scrap: db.all('Scrap').filter(function (s) { return s.sourceNo === r.rmaNo; }),
+      log: db.all('Log').filter(function (l) { return str(l.ref).split(',').indexOf(r.rmaNo) >= 0; }) };
+  } };
+
+  A['report.cases'] = { run: function (db, u, d) {
+    d = d || {};
+    var rows = db.all('RMA').filter(function (r) { return r.status !== S.DRAFT; });
+    if (!seesAll(u) && !d.allVisible) rows = rows.filter(function (r) { return ownRma(u, r); });
+    rows = rows.map(withAge);
+    if (d.scope === 'open') rows = rows.filter(isOpen);
+    if (d.scope === 'over6') rows = rows.filter(function (r) { return isOpen(r) && r.ageDays > PENDING_ALERT_DAYS; });
+    if (d.scope === 'closed') rows = rows.filter(function (r) { return r.status === S.CLOSED; });
+    if (d.q) { var q = str(d.q).toLowerCase();
+      rows = rows.filter(function (r) { return [r.rmaNo, r.requestNo, r.serial, r.model, r.customer, r.branch, r.status].join(' ').toLowerCase().indexOf(q) >= 0; }); }
+    return rows.sort(function (a, b) { return a.rmaNo < b.rmaNo ? 1 : -1; });
+  } };
+
+  /* ----- Users (superadmin) ----- */
+  A['users.list'] = { roles: ['superadmin'], run: function (db) { return db.all('Users').map(function (x) { var p = publicUser(x); p.active = str(x.active) !== 'false'; return p; }); } };
+  A['users.save'] = { roles: ['superadmin'], run: function (db, u, d) {
+    var f = d.fields || {}; var username = req(f.username, 'Username').toLowerCase();
+    if (!/^[a-z0-9._-]{3,30}$/.test(username)) throw new Error('Username: 3–30 letters, digits, . _ -');
+    oneOf(str(f.role), Object.keys(ROLES), 'Role');
+    var ex = find(db, 'Users', 'username', username);
+    var row = { name: req(f.name, 'Name'), role: f.role, email: str(f.email), active: f.active === false ? 'false' : 'true' };
+    if (ex) db.update('Users', 'username', username, row);
+    else {
+      row.username = username; row.createdAt = nowIso();
+      row.passwordHash = hashPw(username, req(f.password, 'Password'));
+      db.insert('Users', row);
+    }
+    log(db, u, 'users.save', username, f.role);
+    return { ok: true };
+  } };
+  A['users.resetPassword'] = { roles: ['superadmin'], run: function (db, u, d) {
+    var x = find(db, 'Users', 'username', d.username); if (!x) throw new Error('User not found');
+    if (str(d.password).length < 6) throw new Error('Password must be at least 6 characters');
+    db.update('Users', 'username', x.username, { passwordHash: hashPw(x.username, d.password) });
+    return { ok: true };
+  } };
+  A['me.changePassword'] = { run: function (db, u, d) {
+    if (u.passwordHash !== hashPw(u.username, str(d.oldPassword))) throw new Error('Current password is wrong');
+    if (str(d.newPassword).length < 6) throw new Error('New password must be at least 6 characters');
+    db.update('Users', 'username', u.username, { passwordHash: hashPw(u.username, d.newPassword) });
+    return { ok: true };
+  } };
+  A.logout = { run: function (db, u, d, token) { db.remove('Sessions', 'token', token); return { ok: true }; } };
+
+  /* ---------------- daily alert (RMA Head) ---------------- */
+  function pendingAlert(db) {
+    var over = db.all('RMA').filter(function (r) { return isOpen(r); }).map(withAge)
+      .filter(function (r) { return r.ageDays > PENDING_ALERT_DAYS; })
+      .sort(function (a, b) { return b.ageDays - a.ageDays; });
+    var to = emailsOf(usersByRole(db, 'rmahead'));
+    if (!over.length || !to) return { sent: false, count: over.length };
+    var lines = over.map(function (r) {
+      return r.rmaNo + ' | ' + r.ageDays + ' days | ' + r.status + ' | ' + r.model + ' · ' + r.serial + ' | ' + r.branch + ' | ' + r.customer;
+    });
+    mail(db, to, over.length + ' RMA case(s) pending more than ' + PENDING_ALERT_DAYS + ' days',
+      'Cases pending more than ' + PENDING_ALERT_DAYS + ' days (as of ' + today() + '):\n\nRMA No | Age | Status | Product | Branch | Customer\n' + lines.join('\n'));
+    log(db, null, 'alert.over6', '', over.length + ' cases');
+    return { sent: true, count: over.length };
+  }
+  A['alert.runNow'] = { roles: ['superadmin'], run: function (db) { return pendingAlert(db); } };
+
+  /* ---------------- setup / seed ---------------- */
+  function setup(db, admin) {
+    if (!db.all('Masters').length) {
+      Object.keys(DEFAULT_MASTERS).forEach(function (k) {
+        var parts = k.split(':');
+        DEFAULT_MASTERS[k].forEach(function (v) { db.insert('Masters', { type: parts[0], value: v, parent: parts[1] || '' }); });
+      });
+    }
+    if (!db.all('Users').length) {
+      var a = admin || { username: 'admin', name: 'Superadmin', email: '', password: 'ChangeMe@123' };
+      db.insert('Users', { username: a.username, name: a.name, role: 'superadmin', email: a.email || '', active: 'true', createdAt: nowIso(), passwordHash: hashPw(a.username, a.password) });
+    }
+  }
+
+  /* ---------------- entry point ---------------- */
+  function handle(req0, db) {
+    try {
+      var action = req0 && req0.action;
+      if (action === 'login') return { ok: true, data: login(db, req0.data || {}) };
+      if (action === 'ping') return { ok: true, data: { pong: true } };
+      var u = auth(db, req0.token);
+      var a = A[action];
+      if (!a) throw new Error('Unknown action: ' + action);
+      if (a.roles && u.role !== 'superadmin' && a.roles.indexOf(u.role) < 0) throw new Error('Your role cannot do this');
+      return { ok: true, data: a.run(db, u, req0.data || {}, req0.token) };
+    } catch (e) {
+      return { ok: false, error: String(e && e.message ? e.message : e) };
+    }
+  }
+
+  return { handle: handle, setup: setup, pendingAlert: pendingAlert, SCHEMA: SCHEMA, S: S, ACT: ACT, ROLES: ROLES,
+    allowedActions: allowedActions, hashPw: hashPw, DEFAULT_MASTERS: DEFAULT_MASTERS, PENDING_ALERT_DAYS: PENDING_ALERT_DAYS };
+})();
+
+if (typeof module !== 'undefined') module.exports = RMACore;
