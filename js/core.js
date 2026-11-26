@@ -265,7 +265,7 @@ var RMACore = (function () {
   // Unit replacement is a special case only: it needs Sales Person / RMA Head / Director approval with remarks.
   var UNIT_APPROVERS = ['Sales Person', 'RMA Head', 'Director'];
   function allowedActions(d) {
-    if (d.fullDeviceBurnt === 'Yes') return [ACT.RETURN, ACT.SCRAP, ACT.UNIT];
+    if (d.fullDeviceBurnt === 'Yes') return d.warranty === 'Under warranty' ? [ACT.RETURN, ACT.SCRAP, ACT.UNIT] : [ACT.RETURN, ACT.SCRAP];
     var anyIssue = d.mbStatus === 'Issue' || d.smpsStatus === 'Issue' || (d.otherFault && d.otherFault !== 'None');
     if (!anyIssue) return [ACT.RETURN];
     if (d.spareAvailable === 'Yes') return d.warranty === 'Under warranty' ? [ACT.REPAIR_STOCK] : [ACT.REPAIR_CHARGE];

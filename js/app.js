@@ -517,7 +517,9 @@
   var RULE_TEXT = {};
   function ruleText(d) {
     var special = ' Unit replacement only as a special case, with Sales Person / RMA Head / Director approval and remarks.';
-    if (d.fullDeviceBurnt === 'Yes') return 'Full Device Burnt (any warranty): Return as-is or Scrap – straight to RMA Out.' + special;
+    if (d.fullDeviceBurnt === 'Yes') return d.warranty === 'Under warranty' ?
+      'Full Device Burnt (under warranty): Return as-is or Scrap – straight to RMA Out.' + special :
+      'Full Device Burnt (out of warranty): Return as-is or Scrap only – straight to RMA Out.';
     var issue = d.mbStatus === 'Issue' || d.smpsStatus === 'Issue' || (d.otherFault && d.otherFault !== 'None');
     if (d.fullDeviceBurnt === 'No' && d.mbStatus && d.smpsStatus && d.otherFault && !issue) return 'No fault found: Return as-is, straight to RMA Out.';
     if (!issue || !d.spareAvailable) return 'Answer the questions above to see the allowed actions.';
