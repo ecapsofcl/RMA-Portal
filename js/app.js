@@ -105,7 +105,8 @@
     root.innerHTML = '<div class="modal-bg"><div class="modal ' + (o.wide ? 'wide' : '') + '" role="dialog" aria-modal="true" aria-labelledby="mh">' +
       '<div class="modal-head"><h2 id="mh">' + esc(o.title) + '</h2><button type="button" class="x" aria-label="Close">×</button></div>' +
       '<div class="modal-body">' + o.body + '</div>' +
-      '<div class="modal-foot"><button type="button" class="btn ghost" data-cancel>' + esc(o.cancelText || 'Cancel') + '</button>' +
+      '<div class="modal-foot">' + (o.leftText ? '<button type="button" class="btn ghost" data-left>' + esc(o.leftText) + '</button><span style="flex:1"></span>' : '') +
+      '<button type="button" class="btn ghost" data-cancel>' + esc(o.cancelText || 'Cancel') + '</button>' +
       (o.okText ? '<button type="button" class="btn ' + (o.okClass || '') + '" data-ok>' + esc(o.okText) + '</button>' : '') + '</div></div></div>';
     var body = $('.modal-body', root);
     function close() { root.innerHTML = ''; document.removeEventListener('keydown', onKey); }
@@ -113,6 +114,12 @@
     document.addEventListener('keydown', onKey);
     $('.x', root).onclick = close;
     $('[data-cancel]', root).onclick = close;
+    var left = $('[data-left]', root);
+    if (left) left.onclick = async function () {
+      left.disabled = true;
+      try { await o.onLeft(body, close); } catch (e) { toast(e.message, 'bad'); }
+      left.disabled = false;
+    };
     var ok = $('[data-ok]', root);
     if (ok) ok.onclick = async function () {
       ok.disabled = true;
@@ -146,6 +153,42 @@
     var a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = name + '-' + today() + '.csv';
     document.body.appendChild(a); a.click(); a.remove();
+  }
+  /* photos: reduced in the browser to <= 100 KB each before upload */
+  function dataBytes(d) { return Math.floor((d.length - d.indexOf(',') - 1) * 3 / 4); }
+  function compressImage(file, maxBytes) {
+    return new Promise(function (resolve, reject) {
+      if (!/^image\//.test(file.type)) return reject(new Error(file.name + ' is not a picture'));
+      var url = URL.createObjectURL(file), img = new Image();
+      img.onload = function () {
+        var w = img.naturalWidth, h = img.naturalHeight, scale = Math.min(1, 1280 / Math.max(w, h)), c = document.createElement('canvas');
+        for (var t = 0; t < 12; t++) {
+          c.width = Math.max(1, Math.round(w * scale)); c.height = Math.max(1, Math.round(h * scale));
+          var ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(img, 0, 0, c.width, c.height);
+          var qs = [0.82, 0.7, 0.58, 0.46];
+          for (var i = 0; i < qs.length; i++) {
+            var d = c.toDataURL('image/jpeg', qs[i]);
+            if (dataBytes(d) <= maxBytes) { URL.revokeObjectURL(url); return resolve(d); }
+          }
+          scale *= 0.75;
+        }
+        URL.revokeObjectURL(url); reject(new Error('Could not reduce ' + file.name + ' to 100 KB'));
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error(file.name + ' could not be read as a picture')); };
+      img.src = url;
+    });
+  }
+  function photoSrc(u) {
+    if (/^data:/.test(u)) return u;
+    var m = /\/d\/([^/]+)/.exec(u);
+    return m ? 'https://drive.google.com/thumbnail?id=' + m[1] + '&sz=w400' : u;
+  }
+  function photoLinks(list) {
+    list = String(list || '').split('\n').filter(Boolean);
+    if (!list.length) return '';
+    return '<div class="photos">' + list.map(function (u, i) {
+      return '<a class="ph" href="' + esc(/^data:/.test(u) ? '#' : u) + '" target="_blank" rel="noopener" title="Photo ' + (i + 1) + '"><img src="' + esc(photoSrc(u)) + '" alt="Physical examination photo ' + (i + 1) + '"></a>';
+    }).join('') + '</div>';
   }
   function logoHtml(dark) {
     var name = esc(cfg.COMPANY_NAME || 'Company');
@@ -345,7 +388,7 @@
       F('Serial no', inp('serial', p.serial, { ph: 'Enter manually' }), { req: true }) +
       F('Warranty status', sel('warranty', ['Under warranty', 'Out of warranty'], p.warranty), { req: true }) +
       F('Accessories received', sel('accReceived', ['Yes', 'No'], p.accReceived || 'No', { ph: false }), { req: true }) +
-      field('Accessories (select all received)', chips('accessories', M('Accessories'), p.accessories), { full: true, wrap: 'acc', hidden: p.accReceived !== 'Yes' }) +
+      field('Accessories (select all received)', chips('accessories', M('Accessories'), p.accessories), { full: true, wrap: 'acc' }) +
       F('Customer complaint', ta('complaint', p.complaint, { ph: 'What the customer reported' }), { req: true, full: true }) +
       '</div></div>';
   }
@@ -355,7 +398,12 @@
       mdl.innerHTML = opts(models(cat.value), '', cat.value ? 'Select model' : 'Select Category first');
       mdl.disabled = !cat.value;
     };
-    acc.onchange = function () { $('[data-wrap=acc]', card).hidden = acc.value !== 'Yes'; };
+    function accState() {
+      var on = acc.value === 'Yes', w = $('[data-wrap=acc]', card);
+      w.classList.toggle('off', !on);
+      $$('input[name=accessories]', w).forEach(function (c) { c.disabled = !on; if (!on) c.checked = false; });
+    }
+    acc.onchange = accState; accState();
   }
   function inwardForm(el) {
     var n = 1;
@@ -468,15 +516,24 @@
   };
   var RULE_TEXT = {};
   function ruleText(d) {
-    if (d.fullDeviceBurnt === 'Yes') return 'Full Device Burnt: not covered by the RMA process. Return as-is or Scrap; the case goes straight to RMA Out.';
+    var special = ' Unit replacement only as a special case, with Sales Person / RMA Head / Director approval and remarks.';
+    if (d.fullDeviceBurnt === 'Yes') return 'Full Device Burnt (any warranty): Return as-is or Scrap – straight to RMA Out.' + special;
     var issue = d.mbStatus === 'Issue' || d.smpsStatus === 'Issue' || (d.otherFault && d.otherFault !== 'None');
     if (d.fullDeviceBurnt === 'No' && d.mbStatus && d.smpsStatus && d.otherFault && !issue) return 'No fault found: Return as-is, straight to RMA Out.';
     if (!issue || !d.spareAvailable) return 'Answer the questions above to see the allowed actions.';
-    if (d.warranty === 'Under warranty') return d.spareAvailable === 'Yes' ? 'Under warranty + spare available: repair with a part from stock → Resolution.' : 'Under warranty + no spare: unit replacement → Resolution, or wait (case stays pending in Diagnosis).';
-    return d.spareAvailable === 'Yes' ? 'Out of warranty + spare available: chargeable repair, if the customer agrees → Resolution.' : 'Out of warranty + no spare: Return as-is or Scrap; skips Resolution and goes to RMA Out.';
+    if (d.spareAvailable === 'No') return d.warranty === 'Under warranty' ?
+      'Under warranty + no spare: Unit replacement → Resolution, wait for spare / part from service (stays in Diagnosis), or Return as-is / Scrap → RMA Out.' :
+      'Out of warranty + no spare: Return as-is or Scrap – straight to RMA Out.';
+    return d.warranty === 'Under warranty' ? 'Under warranty + spare available: repair with a part from stock → Resolution.' : 'Out of warranty + spare available: chargeable repair, if the customer agrees → Resolution.';
   }
   function diagForm(r, listEl) {
     var body = '<div class="note info"><b>' + esc(r.rmaNo) + '</b> · ' + esc(r.category) + ' · ' + esc(r.model) + ' · ' + esc(r.serial) + ' · <b>' + esc(r.warranty) + '</b> (from Inward)<br>Complaint: ' + esc(r.complaint) + '</div>' +
+      '<h3 class="sec">1 · Physical examination <span class="hint">(before diagnosis)</span></h3><div class="form-grid">' +
+      field('Check points – tick “No issues”, or every issue found', chips('physicalCheck', [RMACore.NO_ISSUES].concat(M('PhysicalCheck')), r.physicalCheck), { req: true, full: true, wrap: 'pc' }) +
+      F('Physical examination remarks', ta('physicalRemarks', r.physicalRemarks, { ph: 'Describe the issues found (dent location, tampered sticker, etc.)' }), { full: true, wrap: 'prem', hint: 'Required when an issue is ticked' }) +
+      field('Photos', '<div class="photos" id="phList"></div><label class="btn ghost sm upl"><input type="file" id="phInput" accept="image/*" multiple hidden> + Add photos</label>',
+        { req: true, full: true, hint: '1 or more photos (max ' + RMACore.PHOTO_MAX_COUNT + '). Each photo is reduced to 100 KB automatically.' }) +
+      '</div><h3 class="sec">2 · Diagnosis</h3>' +
       '<div class="form-grid">' +
       F('Checked date', inp('checkedDate', r.checkedDate || today(), { type: 'date', max: today() }), { req: true }) +
       F('Checked by', inp('cb', BOOT.user.name, { ro: true }), { auto: true }) +
@@ -487,9 +544,43 @@
       F('Spare available', sel('spareAvailable', ['Yes', 'No'], r.spareAvailable), { req: true, wrap: 'spare', hint: 'Shown only when there is an issue' }) +
       F('Action', sel('action', [], ''), { req: true, full: true, wrap: 'action' }) +
       F('Scrap reason', sel('scrapReason', M('ScrapReason'), r.scrapReason), { req: true, full: true, wrap: 'scrap', hint: 'Copied automatically to the Scrap Register' }) +
+      F('Unit replacement approved by', sel('unitApprovedBy', RMACore.UNIT_APPROVERS, r.unitApprovedBy), { req: true, wrap: 'unit' }) +
+      F('Approver name', inp('unitApproverName', r.unitApproverName, { ph: 'Name of the person who approved' }), { req: true, wrap: 'unit' }) +
+      F('Approval remarks', ta('unitRemarks', r.unitRemarks, { ph: 'Why this special unit replacement is approved' }), { req: true, full: true, wrap: 'unit' }) +
       '</div><div class="note warn" id="ruleNote"></div>';
+    var kept = String(r.physicalPhotos || '').split('\n').filter(Boolean), added = [];
     modal({ title: 'Diagnosis · ' + r.rmaNo, wide: true, body: body, okText: 'Save diagnosis',
       onOpen: function (b) {
+        var NO = RMACore.NO_ISSUES;
+        function pcState() {
+          var boxes = $$('input[name=physicalCheck]', b), none = boxes.filter(function (x) { return x.value === NO; })[0];
+          var anyIssue = boxes.some(function (x) { return x !== none && x.checked; });
+          none.disabled = anyIssue;
+          boxes.forEach(function (x) { if (x !== none) { x.disabled = none.checked; if (none.checked) x.checked = false; } });
+          var lab = $('[data-wrap=prem] label', b);
+          lab.innerHTML = 'Physical examination remarks' + (anyIssue ? ' <span class="req">*</span>' : '');
+        }
+        $$('input[name=physicalCheck]', b).forEach(function (x) { x.addEventListener('change', pcState); });
+        pcState();
+        function drawPhotos() {
+          var all = kept.map(function (u) { return { u: u, k: 1 }; }).concat(added.map(function (u) { return { u: u, k: 0 }; }));
+          $('#phList', b).innerHTML = all.map(function (p, i) {
+            return '<div class="ph"><img src="' + esc(photoSrc(p.u)) + '" alt="Photo ' + (i + 1) + '"><button type="button" aria-label="Remove photo ' + (i + 1) + '" data-rm="' + i + '">×</button>' +
+              (p.k ? '' : '<span>' + Math.round(dataBytes(p.u) / 1024) + ' KB</span>') + '</div>';
+          }).join('') || '<span class="hint">No photo yet</span>';
+          $$('[data-rm]', b).forEach(function (x) { x.onclick = function () {
+            var i = +x.dataset.rm; if (i < kept.length) kept.splice(i, 1); else added.splice(i - kept.length, 1); drawPhotos();
+          }; });
+        }
+        drawPhotos();
+        $('#phInput', b).onchange = async function () {
+          var files = Array.prototype.slice.call(this.files); this.value = '';
+          for (var i = 0; i < files.length; i++) {
+            if (kept.length + added.length >= RMACore.PHOTO_MAX_COUNT) { toast('Maximum ' + RMACore.PHOTO_MAX_COUNT + ' photos', 'bad'); break; }
+            try { added.push(await compressImage(files[i], RMACore.PHOTO_MAX_BYTES)); } catch (e) { toast(e.message, 'bad'); }
+          }
+          drawPhotos();
+        };
         function upd() {
           var d = readForm(b); d.warranty = r.warranty;
           var burnt = d.fullDeviceBurnt === 'Yes';
@@ -504,6 +595,8 @@
           actSel.innerHTML = opts(acts, acts.indexOf(cur) >= 0 ? cur : (acts.length === 1 ? acts[0] : ''), acts.length ? 'Select action' : 'Complete the questions first');
           actSel.disabled = !acts.length;
           $('[data-wrap=scrap]', b).hidden = actSel.value !== ACT.SCRAP;
+          var needAppr = actSel.value === ACT.UNIT && RMACore.unitNeedsApproval(d);
+          $$('[data-wrap=unit]', b).forEach(function (w) { w.hidden = !needAppr; });
           $('#ruleNote', b).textContent = ruleText(d);
         }
         $$('select, input', b).forEach(function (x) { x.addEventListener('change', upd); });
@@ -511,6 +604,8 @@
       },
       onOk: async function (b, close) {
         var f = readForm(b);
+        f.photos = added; f.keepPhotos = kept.join('\n');
+        if (added.length) toast('Uploading ' + added.length + ' photo(s)…');
         var res = await API.call('diag.save', { rmaNo: r.rmaNo, fields: f });
         toast(r.rmaNo + ' → ' + res.status, 'ok'); close(); refreshCounts(); VIEWS.diagnosis($('#view'));
       } });
@@ -530,12 +625,13 @@
   async function resForm(r) {
     var unit = r.action === ACT.UNIT, stock = [];
     if (!unit) { try { stock = (await API.call('stock.report')).summary.filter(function (s) { return s.balance > 0; }); } catch (e) {} }
-    var body = '<div class="note info"><b>' + esc(r.rmaNo) + '</b> · ' + esc(r.model) + ' · ' + esc(r.serial) + '<br>Action: <b>' + esc(r.action) + '</b></div>';
+    var body = '<div class="note info"><b>' + esc(r.rmaNo) + '</b> · ' + esc(r.model) + ' · ' + esc(r.serial) + '<br>Action: <b>' + esc(r.action) + '</b>' +
+      (unit && r.unitApprovedBy ? '<br>Special approval: <b>' + esc(r.unitApprovedBy) + ' – ' + esc(r.unitApproverName) + '</b> · ' + esc(r.unitRemarks) : '') + '</div>';
     if (unit) {
       body += '<div class="form-grid">' + F('Unit replacement model', sel('unitModel', allModels(), r.unitModel || r.model), { req: true }) +
-        F('Replaced unit serial no', inp('x1', 'Entered by coordinator', { dis: true })) + F('Invoice no', inp('x2', 'Entered by coordinator', { dis: true })) +
-        F('Date', inp('x3', 'Entered by coordinator', { dis: true })) + '</div>' +
-        '<div class="note warn">Serial no, invoice no and date are entered by the coordinator at Product Dispatch.</div>';
+        F('New device serial no', inp('x1', 'Entered by coordinator', { dis: true })) + F('Invoice / DC no', inp('x2', 'Entered by coordinator', { dis: true })) +
+        F('Invoice / DC date', inp('x3', 'Entered by coordinator', { dis: true })) + '</div>' +
+        '<div class="note warn">Select the replacement model and complete the case. The coordinator enters the new device serial no, Invoice/DC no and date, and the old device status (Return as-is or Scrap) at Product Dispatch.</div>';
     } else {
       body += '<div class="form-grid">' +
         F('Part replaced', sel('partReplaced', ['Board', 'SMPS', 'SFP'], r.partReplaced), { req: true }) +
@@ -547,7 +643,13 @@
         F('Fault description', ta('faultDescription', r.faultDescription, { ph: 'Carried to the Service Request or Scrap Register' }), { req: true, full: true }) +
         '</div><div class="note info" id="goNote"></div>';
     }
-    modal({ title: 'Resolution · ' + r.rmaNo, wide: true, body: body, okText: 'Complete / close the case',
+    modal({ title: 'Resolution · ' + r.rmaNo, wide: true, body: body, okText: 'Complete & close the case',
+      leftText: '← Back to Diagnosis',
+      onLeft: async function (b, close) {
+        if (!confirm('Send ' + r.rmaNo + ' back to Diagnosis to edit the details?')) return;
+        await API.call('res.back', { rmaNo: r.rmaNo });
+        toast(r.rmaNo + ' moved back to Diagnosis', 'ok'); close(); refreshCounts(); location.hash = '#diagnosis';
+      },
       onOpen: function (b) {
         if (unit) return;
         function upd() {
@@ -616,9 +718,15 @@
       (scrap ? '<div class="note warn">This product was scrapped. No return is needed – save to close the case. Return date and DC no are optional.</div>' : '') +
       '<div class="form-grid">' + F('Return date', inp('returnDate', today(), { type: 'date' }), { req: !scrap }) +
       F('Return to', inp('returnTo', scrap ? 'Scrapped – not returned' : r.receivedFrom + ' · ' + r.branch, { ro: scrap }), { auto: true }) +
-      F('DC no', inp('dcNo', '', { ph: 'Enter manually' }), { req: !scrap }) + '</div>' +
-      (unit ? '<h2 style="margin-top:18px">Unit replacement</h2><div class="form-grid">' + F('Replaced unit model', inp('um', r.unitModel, { ro: true }), { auto: true }) +
-        F('Serial no', inp('unitSerial', ''), { req: true }) + F('Invoice no', inp('unitInvoice', ''), { req: true }) + F('Date', inp('unitDate', today(), { type: 'date' }), { req: true }) + '</div>' : '') +
+      (unit ? '' : F('DC no', inp('dcNo', '', { ph: 'Enter manually' }), { req: !scrap })) + '</div>' +
+      (unit ? '<h2 style="margin-top:18px">Unit replacement (special case)</h2>' +
+        (r.unitApprovedBy ? '<div class="note info">Approved by ' + esc(r.unitApprovedBy) + ' – ' + esc(r.unitApproverName) + ' · ' + esc(r.unitRemarks) + '</div>' : '') +
+        '<div class="form-grid">' + F('Replaced model no', inp('um', r.unitModel, { ro: true }), { auto: true }) +
+        F('New device serial no', inp('unitSerial', ''), { req: true }) +
+        F('Invoice / DC', sel('unitDocType', ['Invoice', 'DC'], ''), { req: true }) +
+        F('Invoice / DC no', inp('unitInvoice', ''), { req: true }) +
+        F('Invoice / DC date', inp('unitDate', today(), { type: 'date' }), { req: true }) +
+        F('Old device status', sel('oldDeviceStatus', [ACT.RETURN, ACT.SCRAP], ''), { req: true, hint: 'Scrap adds the old device to the Scrap Register automatically' }) + '</div>' : '') +
       '<div class="note info">Saving closes your half of the case. It is fully closed because the engineer’s half closed when you approved the Outward Request.</div>';
     modal({ title: 'Dispatch · ' + r.rmaNo, wide: true, body: body, okText: 'Dispatch & close',
       onOk: async function (b, close) {
@@ -847,12 +955,15 @@
         '<h2>Inward</h2>' + kv([['Received', fmtDate(r.receivedDate)], ['From', r.receivedFrom], ['Branch', r.branch], ['Customer', r.customer], ['Document', r.docType + ' ' + r.docNo],
           ['Category', r.category], ['Model', r.model], ['Serial no', r.serial], ['Warranty', r.warranty], ['Accessories', r.accReceived === 'Yes' ? r.accessories : 'None'], ['Complaint', r.complaint], ['Coordinator', nameOf(r.createdBy)]]) +
         (r.rmaInBy ? '<h2 style="margin-top:16px">RMA In</h2>' + kv([['By', nameOf(r.rmaInBy)], ['At', fmtDate(r.rmaInAt)], ['Reject reason', r.rmaInReason]]) : '') +
+        (r.physicalCheck ? '<h2 style="margin-top:16px">Physical examination</h2>' + kv([['Check points', r.physicalCheck], ['Remarks', r.physicalRemarks]]) + photoLinks(r.physicalPhotos) : '') +
         (r.checkedBy ? '<h2 style="margin-top:16px">Diagnosis</h2>' + kv([['Checked', fmtDate(r.checkedDate)], ['By', nameOf(r.checkedBy)], ['Full Device Burnt', r.fullDeviceBurnt], ['Motherboard', r.mbStatus],
-          ['SMPS', r.smpsStatus], ['Other fault', r.otherFault], ['Spare available', r.spareAvailable], ['Action', r.action], ['Scrap reason', r.scrapReason]]) : '') +
+          ['SMPS', r.smpsStatus], ['Other fault', r.otherFault], ['Spare available', r.spareAvailable], ['Action', r.action], ['Scrap reason', r.scrapReason],
+          ['Unit approved by', r.unitApprovedBy ? r.unitApprovedBy + ' – ' + r.unitApproverName : ''], ['Approval remarks', r.unitRemarks]]) : '') +
         (r.resolvedBy ? '<h2 style="margin-top:16px">Resolution</h2>' + kv([['By', nameOf(r.resolvedBy)], ['Part replaced', r.partReplaced], ['Part model + serial', r.partModelSerial], ['Part source', r.partSource],
           ['Faulty part goes to', r.faultyGoesTo], ['Fault description', r.faultDescription], ['Faulty part', r.faultyPartSerial], ['Unit model', r.unitModel]]) : '') +
         (r.outRequestedBy ? '<h2 style="margin-top:16px">Outward & dispatch</h2>' + kv([['Outward by', nameOf(r.outRequestedBy)], ['Out status', r.outStatus], ['Approved by', nameOf(r.outApprovedBy)], ['Reject reason', r.outReason],
-          ['Return date', fmtDate(r.returnDate)], ['Return to', r.returnTo], ['DC no', r.dcNo], ['Unit serial', r.unitSerial], ['Unit invoice', r.unitInvoice], ['Closed', fmtDate(r.closedAt)]]) : '') +
+          ['Return date', fmtDate(r.returnDate)], ['Return to', r.returnTo], ['DC no', r.dcNo], ['New device serial', r.unitSerial], ['Invoice / DC', (r.unitDocType ? r.unitDocType + ' ' : '') + (r.unitInvoice || '')], ['Invoice / DC date', fmtDate(r.unitDate)],
+          ['Old device status', r.oldDeviceStatus], ['Closed', fmtDate(r.closedAt)]]) : '') +
         (d.service.length ? '<h2 style="margin-top:16px">Service</h2>' + table([{ label: 'Service ID', key: 'serviceId' }, { label: 'Status', render: function (s) { return badge(s.status); } }, { label: 'Part', key: 'partModelSerial' }, { label: 'Vendor', key: 'vendor' }], d.service) : '') +
         (d.log.length ? '<h2 style="margin-top:16px">History</h2><ul class="timeline">' + d.log.map(function (l) { return '<li><b>' + esc(String(l.at).replace('T', ' ').slice(0, 16)) + '</b> · ' + esc(nameOf(l.user) || 'System') + ' · ' + esc(l.action) + (l.detail ? ' · ' + esc(l.detail) : '') + '</li>'; }).join('') + '</ul>' : '');
       modal({ title: r.rmaNo + ' · ' + r.model, wide: true, body: body, cancelText: 'Close' });

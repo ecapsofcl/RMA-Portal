@@ -1,5 +1,6 @@
 /* Demo mode: the same business logic (core.js), with data stored in this browser (localStorage). */
 window.DemoBackend = (function () {
+  var DEMO_PHOTO = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
   var KEY = 'netfox-rma-demo-v1';
   var mem = null;
   var lastMails = [];
@@ -57,9 +58,9 @@ window.DemoBackend = (function () {
       prod('NF-SFP-LX-3.3V', 'NF230510Q1681244', 'Under warranty', 'Marvel Infosys')] }).created;
     call(co, 'inward.send', { rmaNos: a });
     a.forEach(function (n) { call(en, 'rmain.decide', { rmaNo: n, approve: true }); });
-    call(en, 'diag.save', { rmaNo: a[0], fields: { checkedDate: daysAgo(16), fullDeviceBurnt: 'No', mbStatus: 'Working', smpsStatus: 'Issue', otherFault: 'None', spareAvailable: 'Yes', action: 'Repair – replace part from stock' } });
-    call(en, 'diag.save', { rmaNo: a[1], fields: { checkedDate: daysAgo(15), fullDeviceBurnt: 'No', mbStatus: 'Issue', smpsStatus: 'Working', otherFault: 'Port', spareAvailable: 'No', action: 'Wait for spare (New)' } });
-    call(en, 'diag.save', { rmaNo: a[2], fields: { checkedDate: daysAgo(15), fullDeviceBurnt: 'Yes', action: 'Scrap', scrapReason: 'Full device burnt' } });
+    call(en, 'diag.save', { rmaNo: a[0], fields: { physicalCheck: 'No issues', photos: [DEMO_PHOTO], checkedDate: daysAgo(16), fullDeviceBurnt: 'No', mbStatus: 'Working', smpsStatus: 'Issue', otherFault: 'None', spareAvailable: 'Yes', action: 'Repair – replace part from stock' } });
+    call(en, 'diag.save', { rmaNo: a[1], fields: { physicalCheck: 'No issues', photos: [DEMO_PHOTO], checkedDate: daysAgo(15), fullDeviceBurnt: 'No', mbStatus: 'Issue', smpsStatus: 'Working', otherFault: 'Port', spareAvailable: 'No', action: 'Unit replacement', unitApprovedBy: 'RMA Head', unitApproverName: 'RMA Head', unitRemarks: 'Key customer – special approval' } });
+    call(en, 'diag.save', { rmaNo: a[2], fields: { physicalCheck: 'No issues', photos: [DEMO_PHOTO], checkedDate: daysAgo(15), fullDeviceBurnt: 'Yes', action: 'Scrap', scrapReason: 'Full device burnt' } });
     call(en, 'stock.add', { fields: { receivedDate: daysAgo(30), invDc: 'INV-7731', partType: 'SMPS', partModel: 'Hi-Powered120W-52V-L', compatibleSwitch: 'NFPOE-1208G-02G02S', qty: 4 } });
     call(en, 'stock.add', { fields: { receivedDate: daysAgo(30), invDc: 'INV-7731', partType: 'Board', partModel: 'PCB-S21-8FP2G-v1.0', compatibleSwitch: 'NFPOE-1008F-02G', qty: 5 } });
     call(en, 'res.save', { rmaNo: a[0], fields: { partReplaced: 'SMPS', partModelSerial: 'Hi-Powered120W-52V-L', stockPartModel: 'Hi-Powered120W-52V-L', partSource: 'Standby', faultyGoesTo: 'Service', faultDescription: 'No output, burnt smell', faultyPartSerial: 'PF-360W-5212' } });

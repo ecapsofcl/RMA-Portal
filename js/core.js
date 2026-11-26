@@ -8,6 +8,7 @@
  *   db.update(table, keyField, keyValue, patch)
  *   db.remove(table, keyField, keyValue)
  *   db.mail(to, subject, body)      db.uuid()
+ *   db.saveFile(name, mime, base64) -> url   (optional; demo keeps the data URL)
  */
 var RMACore = (function () {
   'use strict';
@@ -24,7 +25,9 @@ var RMACore = (function () {
       'unitModel', 'unitSerial', 'unitInvoice', 'unitDate', 'resolvedBy', 'resolvedAt',
       'outStatus', 'outRequestedBy', 'outRequestedAt', 'outApprovedBy', 'outApprovedAt', 'outReason',
       'returnDate', 'returnTo', 'dcNo', 'dispatchedBy', 'dispatchedAt',
-      'engineerClosed', 'coordinatorClosed', 'closedAt', 'updatedAt'],
+      'engineerClosed', 'coordinatorClosed', 'closedAt', 'updatedAt',
+      'unitApprovedBy', 'unitApproverName', 'unitRemarks', 'unitDocType', 'oldDeviceStatus',
+      'physicalCheck', 'physicalRemarks', 'physicalPhotos'],
     Service: ['serviceId', 'rmaNo', 'status', 'createdAt', 'createdBy', 'productModelSerial', 'partType', 'partModelSerial',
       'faultDescription', 'decidedBy', 'decidedAt', 'rejectReason', 'vendor', 'sendDate', 'sendDc',
       'returnDate', 'vendorInvDc', 'serviceCharge', 'remarks', 'result', 'returnedBy'],
@@ -77,6 +80,7 @@ var RMACore = (function () {
     PartType: ['Board', 'SMPS', 'SFP', 'Other'],
     OtherFault: ['None', 'SFP', 'Port', 'Fan', 'Hanging'],
     Vendor: ['Kanini'],
+    PhysicalCheck: ['Dent', 'Sticker tampering', 'Part sound inside the box', 'Paint scratching', 'Broken / cracked body', 'Port damage', 'Missing screws', 'Other'],
     ScrapReason: ['Full device burnt', 'Board dead', 'SMPS burnt', 'Spare not available', 'Not repairable (vendor)', 'Other']
   };
 
@@ -236,14 +240,40 @@ var RMACore = (function () {
   }
   function isOpen(r) { return r.status !== S.CLOSED && r.status !== S.DRAFT; }
 
+  /* ---------------- physical examination ---------------- */
+  var NO_ISSUES = 'No issues', PHOTO_MAX_BYTES = 100 * 1024, PHOTO_MAX_COUNT = 6;
+  function physicalExam(f) {
+    var checks = str(f.physicalCheck).split(',').map(function (c) { return c.trim(); }).filter(Boolean);
+    if (!checks.length) throw new Error('Physical examination: tick "No issues" or the issues found');
+    var none = checks.indexOf(NO_ISSUES) >= 0;
+    if (none && checks.length > 1) throw new Error('Physical examination: "No issues" cannot be ticked together with an issue');
+    var remarks = none ? str(f.physicalRemarks) : req(f.physicalRemarks, 'Physical examination remarks');
+    var kept = str(f.keepPhotos).split('\n').map(function (x) { return x.trim(); }).filter(Boolean);
+    var photos = (Array.isArray(f.photos) ? f.photos : []).map(function (d, i) {
+      var m = /^data:(image\/(jpeg|png|webp));base64,([A-Za-z0-9+\/=]+)$/.exec(String(d || ''));
+      if (!m) throw new Error('Photo ' + (i + 1) + ' is not a JPG / PNG image');
+      var bytes = Math.floor(m[3].length * 3 / 4);
+      if (bytes > PHOTO_MAX_BYTES + 1024) throw new Error('Photo ' + (i + 1) + ' is larger than 100 KB');
+      return { dataUrl: d, mime: m[1], ext: m[2] === 'jpeg' ? 'jpg' : m[2], b64: m[3] };
+    });
+    if (kept.length + photos.length < 1) throw new Error('Upload at least one photo of the physical examination');
+    if (kept.length + photos.length > PHOTO_MAX_COUNT) throw new Error('Maximum ' + PHOTO_MAX_COUNT + ' photos');
+    return { checks: checks, remarks: remarks, kept: kept, photos: photos };
+  }
+
   /* ---------------- diagnosis rules ---------------- */
+  // Unit replacement is a special case only: it needs Sales Person / RMA Head / Director approval with remarks.
+  var UNIT_APPROVERS = ['Sales Person', 'RMA Head', 'Director'];
   function allowedActions(d) {
-    if (d.fullDeviceBurnt === 'Yes') return [ACT.RETURN, ACT.SCRAP];
+    if (d.fullDeviceBurnt === 'Yes') return [ACT.RETURN, ACT.SCRAP, ACT.UNIT];
     var anyIssue = d.mbStatus === 'Issue' || d.smpsStatus === 'Issue' || (d.otherFault && d.otherFault !== 'None');
     if (!anyIssue) return [ACT.RETURN];
-    if (d.warranty === 'Under warranty') return d.spareAvailable === 'Yes' ? [ACT.REPAIR_STOCK] : [ACT.UNIT, ACT.WAIT_SPARE, ACT.WAIT_SERVICE];
-    return d.spareAvailable === 'Yes' ? [ACT.REPAIR_CHARGE] : [ACT.RETURN, ACT.SCRAP];
+    if (d.spareAvailable === 'Yes') return d.warranty === 'Under warranty' ? [ACT.REPAIR_STOCK] : [ACT.REPAIR_CHARGE];
+    if (d.warranty === 'Under warranty') return [ACT.UNIT, ACT.WAIT_SPARE, ACT.WAIT_SERVICE, ACT.RETURN, ACT.SCRAP];
+    return [ACT.RETURN, ACT.SCRAP];
   }
+  // Normal unit replacement = under warranty with no spare. Anything else (Full Device Burnt, out of warranty) is a special case.
+  function unitNeedsApproval(d) { return d.fullDeviceBurnt === 'Yes' || d.warranty !== 'Under warranty'; }
 
   /* ---------------- actions ---------------- */
   var A = {};
@@ -421,6 +451,7 @@ var RMACore = (function () {
     var f = d.fields || {};
     var x = { fullDeviceBurnt: oneOf(str(f.fullDeviceBurnt), ['Yes', 'No'], 'Full Device Burnt'), warranty: r.warranty };
     req(f.checkedDate, 'Checked date');
+    var phys = physicalExam(f);
     if (x.fullDeviceBurnt === 'No') {
       x.mbStatus = oneOf(str(f.mbStatus), ['Working', 'Issue'], 'Motherboard status');
       x.smpsStatus = oneOf(str(f.smpsStatus), ['Working', 'Issue'], 'SMPS status');
@@ -431,7 +462,14 @@ var RMACore = (function () {
     var allowed = allowedActions(x);
     var action = oneOf(str(f.action), allowed, 'Action');
     var patch = { checkedDate: str(f.checkedDate), checkedBy: u.username, fullDeviceBurnt: x.fullDeviceBurnt, mbStatus: x.mbStatus,
-      smpsStatus: x.smpsStatus, otherFault: x.otherFault, spareAvailable: x.spareAvailable, action: action, scrapReason: '' };
+      smpsStatus: x.smpsStatus, otherFault: x.otherFault, spareAvailable: x.spareAvailable, action: action, scrapReason: '',
+      unitApprovedBy: '', unitApproverName: '', unitRemarks: '',
+      physicalCheck: phys.checks.join(', '), physicalRemarks: phys.remarks };
+    if (action === ACT.UNIT && unitNeedsApproval(x)) {
+      patch.unitApprovedBy = oneOf(str(f.unitApprovedBy), UNIT_APPROVERS, 'Unit replacement approved by');
+      patch.unitApproverName = req(f.unitApproverName, 'Approver name');
+      patch.unitRemarks = req(f.unitRemarks, 'Approval remarks');
+    }
     if (action === ACT.RETURN) { patch.status = S.OUT; patch.outStatus = 'Ready to dispatch'; }
     else if (action === ACT.SCRAP) {
       patch.scrapReason = req(f.scrapReason, 'Scrap reason');
@@ -441,6 +479,10 @@ var RMACore = (function () {
     else if (action === ACT.WAIT_SPARE) patch.status = S.WAIT_SPARE;
     else if (action === ACT.WAIT_SERVICE) patch.status = S.WAIT_SERVICE;
     else patch.status = S.RES;
+    patch.physicalPhotos = phys.kept.concat(phys.photos.map(function (ph, i) {
+      if (!db.saveFile) return ph.dataUrl;
+      return db.saveFile(r.rmaNo + '_physical_' + Date.now() + '_' + (i + 1) + '.' + ph.ext, ph.mime, ph.b64);
+    })).join('\n');
     patchRma(db, r.rmaNo, patch);
     log(db, u, 'diag.save', r.rmaNo, action);
     return { status: patch.status };
@@ -475,6 +517,13 @@ var RMACore = (function () {
     patchRma(db, r.rmaNo, p);
     log(db, u, 'res.complete', r.rmaNo, r.action);
     return { ok: true };
+  } };
+
+  A['res.back'] = { roles: ['engineer'], run: function (db, u, d) {
+    var r = getRma(db, d.rmaNo); mustStatus(r, [S.RES]);
+    patchRma(db, r.rmaNo, { status: S.DIAG });
+    log(db, u, 'res.backToDiagnosis', r.rmaNo, '');
+    return { status: S.DIAG };
   } };
 
   /* ----- RMA Out (engineer) ----- */
@@ -526,14 +575,21 @@ var RMACore = (function () {
   A['disp.save'] = { roles: ['coordinator'], run: function (db, u, d) {
     var r = getRma(db, d.rmaNo); mustStatus(r, [S.DISPATCH]);
     var f = d.fields || {};
-    var scrapped = r.outStatus === 'Scrap';
+    var scrapped = r.outStatus === 'Scrap', unit = r.action === ACT.UNIT || r.outStatus === 'Unit replacement';
     var p = { returnDate: scrapped ? str(f.returnDate) : req(f.returnDate, 'Return date'),
       returnTo: scrapped ? 'Scrapped – not returned' : (str(f.returnTo) || (r.receivedFrom + ' · ' + r.branch)),
-      dcNo: scrapped ? str(f.dcNo) : req(f.dcNo, 'DC no'), dispatchedBy: u.username, dispatchedAt: nowIso(), coordinatorClosed: 'true' };
-    if (r.action === ACT.UNIT || r.outStatus === 'Unit replacement') {
-      p.unitSerial = req(f.unitSerial, 'Replaced unit serial no');
-      p.unitInvoice = req(f.unitInvoice, 'Invoice no');
-      p.unitDate = req(f.unitDate, 'Date');
+      dcNo: (scrapped || unit) ? str(f.dcNo) : req(f.dcNo, 'DC no'), dispatchedBy: u.username, dispatchedAt: nowIso(), coordinatorClosed: 'true' };
+    if (unit) {
+      p.unitSerial = req(f.unitSerial, 'New device serial no');
+      p.unitDocType = oneOf(str(f.unitDocType), ['Invoice', 'DC'], 'Invoice / DC');
+      p.unitInvoice = req(f.unitInvoice, 'Invoice / DC no');
+      p.unitDate = req(f.unitDate, 'Invoice / DC date');
+      p.oldDeviceStatus = oneOf(str(f.oldDeviceStatus), [ACT.RETURN, ACT.SCRAP], 'Old device status');
+      if (!p.dcNo) p.dcNo = p.unitInvoice;
+      if (p.oldDeviceStatus === ACT.SCRAP) {
+        addScrap(db, u, 'RMA', r.rmaNo, 'Device', r.model + ' · ' + r.serial,
+          'Unit replaced (' + (r.unitApprovedBy || 'special approval') + ')' + (r.unitRemarks ? ' – ' + r.unitRemarks : ''));
+      }
     }
     if (bool(r.engineerClosed)) { p.status = S.CLOSED; p.closedAt = nowIso(); }
     patchRma(db, r.rmaNo, p);
@@ -711,12 +767,14 @@ var RMACore = (function () {
 
   /* ---------------- setup / seed ---------------- */
   function setup(db, admin) {
-    if (!db.all('Masters').length) {
-      Object.keys(DEFAULT_MASTERS).forEach(function (k) {
-        var parts = k.split(':');
-        DEFAULT_MASTERS[k].forEach(function (v) { db.insert('Masters', { type: parts[0], value: v, parent: parts[1] || '' }); });
-      });
-    }
+    // Adds every default list that is not in the Masters tab yet (safe to run again after an update).
+    var have = {};
+    db.all('Masters').forEach(function (m) { have[m.parent ? m.type + ':' + m.parent : m.type] = true; });
+    Object.keys(DEFAULT_MASTERS).forEach(function (k) {
+      if (have[k]) return;
+      var parts = k.split(':');
+      DEFAULT_MASTERS[k].forEach(function (v) { db.insert('Masters', { type: parts[0], value: v, parent: parts[1] || '' }); });
+    });
     if (!db.all('Users').length) {
       var a = admin || { username: 'admin', name: 'Superadmin', email: '', password: 'ChangeMe@123' };
       db.insert('Users', { username: a.username, name: a.name, role: 'superadmin', email: a.email || '', active: 'true', createdAt: nowIso(), passwordHash: hashPw(a.username, a.password) });
@@ -740,7 +798,8 @@ var RMACore = (function () {
   }
 
   return { handle: handle, setup: setup, pendingAlert: pendingAlert, SCHEMA: SCHEMA, S: S, ACT: ACT, ROLES: ROLES,
-    allowedActions: allowedActions, hashPw: hashPw, DEFAULT_MASTERS: DEFAULT_MASTERS, PENDING_ALERT_DAYS: PENDING_ALERT_DAYS };
+    NO_ISSUES: NO_ISSUES, PHOTO_MAX_BYTES: PHOTO_MAX_BYTES, PHOTO_MAX_COUNT: PHOTO_MAX_COUNT,
+    allowedActions: allowedActions, unitNeedsApproval: unitNeedsApproval, UNIT_APPROVERS: UNIT_APPROVERS, hashPw: hashPw, DEFAULT_MASTERS: DEFAULT_MASTERS, PENDING_ALERT_DAYS: PENDING_ALERT_DAYS };
 })();
 
 if (typeof module !== 'undefined') module.exports = RMACore;
