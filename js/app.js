@@ -229,8 +229,8 @@
       e.preventDefault();
       var btn = $('button[type=submit]', e.target);
       run(btn, async function () {
-        await API.login($('#lu').value.trim(), $('#lp').value);
-        await boot();
+        var d = await API.login($('#lu').value.trim(), $('#lp').value);
+        await boot(d.boot);
       });
     };
   }
@@ -266,12 +266,18 @@
     });
     return out;
   }
-  async function boot() {
+  async function boot(pre) {
     try {
-      BOOT = await API.call('bootstrap');
+      // Start loading the first screen at the same time as the start-up data.
+      var first = (location.hash || '#dashboard').slice(1).split('/')[0] || 'dashboard';
+      if (PREFETCH[first]) API.prefetch([PREFETCH[first]]);
+      BOOT = pre || await API.call('bootstrap');
       S = BOOT.constants.S; ACT = BOOT.constants.ACT;
       renderShell();
       route();
+      setTimeout(function () {
+        API.prefetch(visibleNav().filter(function (n) { return n.id && PREFETCH[n.id]; }).map(function (n) { return PREFETCH[n.id]; }));
+      }, 300);
     } catch (e) { toast(e.message, 'bad'); renderLogin(); }
   }
   function renderShell() {
@@ -293,6 +299,7 @@
     $('#logoutBtn').onclick = async function () { await API.logout(); BOOT = null; location.hash = ''; renderLogin(); };
     $('#pwBtn').onclick = changePassword;
     $('#menuBtn').onclick = function () { $('#sidebar').classList.toggle('open'); };
+    ['input', 'change'].forEach(function (ev) { $('#view').addEventListener(ev, function (e) { if (e.target.matches('input, select, textarea')) viewDirty = true; }); });
   }
   function renderNav() {
     var cur = (location.hash || '#dashboard').slice(1).split('/')[0];
@@ -303,9 +310,18 @@
       return '<a href="#' + n.id + '" class="' + (n.id === cur ? 'on' : '') + '"' + (n.id === cur ? ' aria-current="page"' : '') + '><span>' + esc(n.label) + '</span>' + b + '</a>';
     }).join('');
   }
-  async function refreshCounts() {
-    try { var b = await API.call('bootstrap'); BOOT.counts = b.counts; renderNav(); } catch (e) {}
-  }
+  // Menu counts now come back with every save, so no extra call is needed.
+  function refreshCounts() { if (BOOT) renderNav(); }
+  window.onCounts = function (c) { if (BOOT) { BOOT.counts = c; renderNav(); } };
+  var viewDirty = false, curView = null;
+  // A list shown from memory changed on the server: redraw it, unless the user is typing or a form is open.
+  window.onStaleData = function () {
+    if (!BOOT || !curView || viewDirty || $('#modal-root').children.length) return;
+    Promise.resolve(VIEWS[curView]($('#view'))).catch(function () {});
+  };
+  var PREFETCH = { dashboard: ['dashboard'], inward: ['inward.requestList'], rmain: ['rmain.list'], diagnosis: ['diag.list'], resolution: ['res.list'],
+    rmaout: ['out.list'], dispatch: ['disp.lists'], service: ['svc.list'], stock: ['stock.report'], scrap: ['scrap.list', { all: false }],
+    reports: ['report.cases', { scope: 'open', q: '' }] };
   var VIEWS = {};
   function route() {
     if (!BOOT) return;
@@ -317,6 +333,7 @@
     $('#crumb').textContent = esc(cfg.PORTAL_NAME || 'RMA Portal');
     renderNav();
     var view = $('#view');
+    curView = id; viewDirty = false;
     view.innerHTML = '<div class="loading">Loading…</div>';
     Promise.resolve(VIEWS[id](view)).catch(function (e) { view.innerHTML = '<div class="note bad">' + esc(e.message) + '</div>'; });
   }
@@ -524,7 +541,7 @@
     $$('[data-rj]', el).forEach(function (b) { b.onclick = function () { askReason('Reject ' + b.dataset.rj, async function (reason) { await API.call('rmain.decide', { rmaNo: b.dataset.rj, approve: false, reason: reason }); toast(b.dataset.rj + ' rejected – sent back to coordinator'); after(); }); }; });
     $$('[data-allreq]', el).forEach(function (b) { b.onclick = function () {
       var g = groups.filter(function (x) { return x.request.requestNo === b.dataset.allreq; })[0];
-      run(b, async function () { for (var i = 0; i < g.items.length; i++) await API.call('rmain.decide', { rmaNo: g.items[i].rmaNo, approve: true }); toast(g.items.length + ' RMA approved', 'ok'); after(); });
+      run(b, async function () { var r = await API.call('rmain.approveMany', { rmaNos: g.items.map(function (x) { return x.rmaNo; }) }); toast(r.count + ' RMA approved', 'ok'); after(); });
     }; });
   };
 

@@ -9,6 +9,7 @@
  *   db.remove(table, keyField, keyValue)
  *   db.mail(to, subject, body)      db.uuid()
  *   db.saveFile(name, mime, base64) -> url   (optional; demo keeps the data URL)
+ *   db.cache = { get(key), put(key, value, seconds), remove(key) }   (optional; speeds up log-in checks)
  */
 var RMACore = (function () {
   'use strict';
@@ -213,13 +214,28 @@ var RMACore = (function () {
     var exp = new Date(Date.now() + 12 * 3600 * 1000).toISOString();
     db.insert('Sessions', { token: token, username: u.username, expires: exp });
     log(db, u, 'login', '', '');
-    return { token: token, user: publicUser(u) };
+    // The start-up data comes back with the log-in, saving one round trip.
+    return { token: token, user: publicUser(u), boot: A.bootstrap.run(db, u) };
   }
+  // Read-only actions: no lock needed on the server, and the browser may show a cached copy first.
+  var READ_ACTIONS = ['bootstrap', 'dashboard', 'inward.requestList', 'inward.checkSerial', 'rmain.list', 'diag.list', 'res.list',
+    'out.list', 'disp.lists', 'svc.list', 'stock.report', 'scrap.list', 'rma.get', 'report.cases', 'users.list'];
+  function cacheGet(db, k) { try { var v = db.cache && db.cache.get(k); return v ? JSON.parse(v) : null; } catch (e) { return null; } }
+  function cachePut(db, k, v, sec) { try { if (db.cache) db.cache.put(k, JSON.stringify(v), Math.max(1, Math.min(21600, Math.floor(sec)))); } catch (e) {} }
+  function cacheDel(db, k) { try { if (db.cache) db.cache.remove(k); } catch (e) {} }
   function auth(db, token) {
     if (!token) throw new Error('Please log in');
-    var s = find(db, 'Sessions', 'token', token);
+    var s = cacheGet(db, 's:' + token);
+    if (!s) {
+      s = find(db, 'Sessions', 'token', token);
+      if (s) cachePut(db, 's:' + token, { username: s.username, expires: s.expires }, (Date.parse(s.expires) - Date.now()) / 1000);
+    }
     if (!s || Date.parse(s.expires) < Date.now()) throw new Error('Session expired – please log in again');
-    var u = find(db, 'Users', 'username', s.username);
+    var u = cacheGet(db, 'u:' + s.username);
+    if (!u) {
+      u = find(db, 'Users', 'username', s.username);
+      if (u) cachePut(db, 'u:' + s.username, u, 600);
+    }
     if (!u || str(u.active) === 'false') throw new Error('User disabled');
     return u;
   }
@@ -435,6 +451,13 @@ var RMACore = (function () {
       g.items.push(r);
     });
     return Object.keys(groups).sort().map(function (k) { return groups[k]; });
+  } };
+
+  A['rmain.approveMany'] = { roles: ['engineer'], run: function (db, u, d) {
+    var nos = Array.isArray(d.rmaNos) ? d.rmaNos : [];
+    if (!nos.length) throw new Error('Nothing selected');
+    nos.forEach(function (no) { A['rmain.decide'].run(db, u, { rmaNo: no, approve: true }); });
+    return { count: nos.length };
   } };
 
   A['rmain.decide'] = { roles: ['engineer'], run: function (db, u, d) {
@@ -735,6 +758,7 @@ var RMACore = (function () {
   /* ----- Users (superadmin) ----- */
   A['users.list'] = { roles: ['superadmin'], run: function (db) { return db.all('Users').map(function (x) { var p = publicUser(x); p.active = str(x.active) !== 'false'; return p; }); } };
   A['users.save'] = { roles: ['superadmin'], run: function (db, u, d) {
+    cacheDel(db, 'u:' + str((d.fields && d.fields.username) || d.username || u.username).toLowerCase()); cacheDel(db, 'u:' + u.username);
     var f = d.fields || {}; var username = req(f.username, 'Username').toLowerCase();
     if (!/^[a-z0-9._-]{3,30}$/.test(username)) throw new Error('Username: 3–30 letters, digits, . _ -');
     oneOf(str(f.role), Object.keys(ROLES), 'Role');
@@ -750,18 +774,20 @@ var RMACore = (function () {
     return { ok: true };
   } };
   A['users.resetPassword'] = { roles: ['superadmin'], run: function (db, u, d) {
+    cacheDel(db, 'u:' + str((d.fields && d.fields.username) || d.username || u.username).toLowerCase()); cacheDel(db, 'u:' + u.username);
     var x = find(db, 'Users', 'username', d.username); if (!x) throw new Error('User not found');
     if (str(d.password).length < 6) throw new Error('Password must be at least 6 characters');
     db.update('Users', 'username', x.username, { passwordHash: hashPw(x.username, d.password) });
     return { ok: true };
   } };
   A['me.changePassword'] = { run: function (db, u, d) {
+    cacheDel(db, 'u:' + str((d.fields && d.fields.username) || d.username || u.username).toLowerCase()); cacheDel(db, 'u:' + u.username);
     if (u.passwordHash !== hashPw(u.username, str(d.oldPassword))) throw new Error('Current password is wrong');
     if (str(d.newPassword).length < 6) throw new Error('New password must be at least 6 characters');
     db.update('Users', 'username', u.username, { passwordHash: hashPw(u.username, d.newPassword) });
     return { ok: true };
   } };
-  A.logout = { run: function (db, u, d, token) { db.remove('Sessions', 'token', token); return { ok: true }; } };
+  A.logout = { run: function (db, u, d, token) { cacheDel(db, 's:' + token); db.remove('Sessions', 'token', token); return { ok: true }; } };
 
   /* ---------------- daily alert (RMA Head) ---------------- */
   function pendingAlert(db) {
@@ -806,13 +832,17 @@ var RMACore = (function () {
       var a = A[action];
       if (!a) throw new Error('Unknown action: ' + action);
       if (a.roles && u.role !== 'superadmin' && a.roles.indexOf(u.role) < 0) throw new Error('Your role cannot do this');
-      return { ok: true, data: a.run(db, u, req0.data || {}, req0.token) };
+      var data = a.run(db, u, req0.data || {}, req0.token);
+      var out = { ok: true, data: data };
+      // After a change, send the new menu counts back so the screen needs no second call.
+      if (READ_ACTIONS.indexOf(action) < 0 && action !== 'logout') { try { out.counts = navCounts(db, u); } catch (e) {} }
+      return out;
     } catch (e) {
       return { ok: false, error: String(e && e.message ? e.message : e) };
     }
   }
 
-  return { handle: handle, setup: setup, pendingAlert: pendingAlert, SCHEMA: SCHEMA, S: S, ACT: ACT, ROLES: ROLES,
+  return { handle: handle, setup: setup, READ_ACTIONS: READ_ACTIONS, pendingAlert: pendingAlert, SCHEMA: SCHEMA, S: S, ACT: ACT, ROLES: ROLES,
     NO_ISSUES: NO_ISSUES, PHOTO_MAX_BYTES: PHOTO_MAX_BYTES, PHOTO_MAX_COUNT: PHOTO_MAX_COUNT,
     allowedActions: allowedActions, unitNeedsApproval: unitNeedsApproval, UNIT_APPROVERS: UNIT_APPROVERS, hashPw: hashPw, DEFAULT_MASTERS: DEFAULT_MASTERS, PENDING_ALERT_DAYS: PENDING_ALERT_DAYS };
 })();
