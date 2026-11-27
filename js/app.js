@@ -386,6 +386,7 @@
       F('Category', cat, { req: true }) +
       F('Model no', mdl, { req: true }) +
       F('Serial no', inp('serial', p.serial, { ph: 'Enter manually' }), { req: true }) +
+      '<div class="field full" data-wrap="snwarn" hidden></div>' +
       F('Warranty status', sel('warranty', ['Under warranty', 'Out of warranty'], p.warranty), { req: true }) +
       F('Accessories received', sel('accReceived', ['Yes', 'No'], p.accReceived || 'No', { ph: false }), { req: true }) +
       field('Accessories (select all received)', chips('accessories', M('Accessories'), p.accessories), { full: true, wrap: 'acc' }) +
@@ -394,6 +395,27 @@
   }
   function wireProduct(card) {
     var cat = $('[name=category]', card), mdl = $('[name=model]', card), acc = $('[name=accReceived]', card);
+    var sn = $('[name=serial]', card), warn = $('[data-wrap=snwarn]', card), lastSn = null;
+    async function checkSerial() {
+      var v = sn.value.trim();
+      if (v === lastSn) return; lastSn = v;
+      if (!v) { warn.hidden = true; return; }
+      try {
+        var res = await API.call('inward.checkSerial', { serial: v });
+        if (sn.value.trim() !== v) return;
+        var html = res.replaced.map(function (x) {
+          return '<div class="note warn"><b>⚠ Replaced device.</b> Serial <b>' + esc(x.unitSerial) + '</b> (' + esc(x.unitModel) + ') was given as a unit replacement against <b>' + esc(x.rmaNo) + '</b>' +
+            ' (old device ' + esc(x.oldModel) + ' · ' + esc(x.oldSerial) + ', customer ' + esc(x.customer) + ').<br>' +
+            esc(x.unitDocType) + ' no: <b>' + esc(x.unitInvoice) + '</b> · Date: <b>' + fmtDate(x.unitDate) + '</b>' + (x.approvedBy ? ' · Approved by ' + esc(x.approvedBy) : '') + '</div>';
+        }).join('') + (res.previous.length ? '<div class="note info">This serial has come for RMA before: ' + res.previous.map(function (x) {
+          return rmaLink(x.rmaNo) + ' (' + fmtDate(x.receivedDate) + ', ' + esc(x.status) + (x.action ? ' – ' + esc(x.action) : '') + ')';
+        }).join(', ') + '</div>' : '');
+        warn.innerHTML = html; warn.hidden = !html;
+      } catch (e) { warn.hidden = true; }
+    }
+    sn.addEventListener('change', checkSerial);
+    sn.addEventListener('blur', checkSerial);
+    if (sn.value.trim()) checkSerial();
     cat.onchange = function () {
       mdl.innerHTML = opts(models(cat.value), '', cat.value ? 'Select model' : 'Select Category first');
       mdl.disabled = !cat.value;
@@ -630,7 +652,7 @@
     var body = '<div class="note info"><b>' + esc(r.rmaNo) + '</b> · ' + esc(r.model) + ' · ' + esc(r.serial) + '<br>Action: <b>' + esc(r.action) + '</b>' +
       (unit && r.unitApprovedBy ? '<br>Special approval: <b>' + esc(r.unitApprovedBy) + ' – ' + esc(r.unitApproverName) + '</b> · ' + esc(r.unitRemarks) : '') + '</div>';
     if (unit) {
-      body += '<div class="form-grid">' + F('Unit replacement model', sel('unitModel', allModels(), r.unitModel || r.model), { req: true }) +
+      body += '<div class="form-grid">' + F('Unit replacement model', sel('unitModel', models(r.category).length ? models(r.category) : allModels(), r.unitModel || r.model), { req: true }) +
         F('New device serial no', inp('x1', 'Entered by coordinator', { dis: true })) + F('Invoice / DC no', inp('x2', 'Entered by coordinator', { dis: true })) +
         F('Invoice / DC date', inp('x3', 'Entered by coordinator', { dis: true })) + '</div>' +
         '<div class="note warn">Select the replacement model and complete the case. The coordinator enters the new device serial no, Invoice/DC no and date, and the old device status (Return as-is or Scrap) at Product Dispatch.</div>';

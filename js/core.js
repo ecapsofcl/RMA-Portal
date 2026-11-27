@@ -366,6 +366,21 @@ var RMACore = (function () {
     return { created: created };
   } };
 
+  // Warns at Product Inward when a serial was given to a customer as a replacement unit, or has come for RMA before.
+  A['inward.checkSerial'] = { roles: ['coordinator'], run: function (db, u, d) {
+    var sn = str(d.serial).toLowerCase();
+    if (!sn) return { replaced: [], previous: [] };
+    var rows = db.all('RMA');
+    var replaced = rows.filter(function (r) { return str(r.unitSerial).toLowerCase() === sn; }).map(function (r) {
+      return { rmaNo: r.rmaNo, oldModel: r.model, oldSerial: r.serial, unitModel: r.unitModel, unitSerial: r.unitSerial,
+        unitDocType: r.unitDocType || 'Invoice / DC', unitInvoice: r.unitInvoice, unitDate: r.unitDate, customer: r.customer, approvedBy: r.unitApprovedBy };
+    });
+    var previous = rows.filter(function (r) { return str(r.serial).toLowerCase() === sn && r.status !== S.DRAFT; }).map(function (r) {
+      return { rmaNo: r.rmaNo, receivedDate: r.receivedDate, status: r.status, action: r.action, customer: r.customer };
+    });
+    return { replaced: replaced, previous: previous };
+  } };
+
   A['inward.requestList'] = { roles: ['coordinator'], run: function (db, u) {
     return db.all('RMA').filter(function (r) {
       return (r.status === S.DRAFT || r.status === S.RMAIN_REJ) && (u.role === 'superadmin' || r.createdBy === u.username);
