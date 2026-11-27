@@ -411,7 +411,10 @@
           return rmaLink(x.rmaNo) + ' (' + fmtDate(x.receivedDate) + ', ' + esc(x.status) + (x.action ? ' – ' + esc(x.action) : '') + ')';
         }).join(', ') + '</div>' : '');
         warn.innerHTML = html; warn.hidden = !html;
-      } catch (e) { warn.hidden = true; }
+      } catch (e) {
+        lastSn = null;
+        warn.innerHTML = '<div class="note bad">Could not check this serial no against earlier replacements: ' + esc(e.message) + '</div>'; warn.hidden = false;
+      }
     }
     sn.addEventListener('change', checkSerial);
     sn.addEventListener('blur', checkSerial);
