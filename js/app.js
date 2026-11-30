@@ -19,7 +19,7 @@
   }
   function nameOf(u) {
     if (!u) return '';
-    var all = (BOOT.engineers || []).concat(BOOT.coordinators || []);
+    var all = (BOOT.engineers || []).concat(BOOT.coordinators || [], BOOT.heads || []);
     for (var i = 0; i < all.length; i++) if (all[i].username === u) return all[i].name;
     return u;
   }
@@ -273,6 +273,7 @@
       S = BOOT.constants.S; ACT = BOOT.constants.ACT;
       renderShell();
       route();
+      setTimeout(function () { scrapReminder().catch(function () {}); }, 600);
       setTimeout(function () {
         API.prefetch(visibleNav().filter(function (n) { return n.id && PREFETCH[n.id]; }).map(function (n) { return PREFETCH[n.id]; }));
       }, 300);
@@ -885,25 +886,73 @@
   /* ================= Scrap ================= */
   var scrapAll = false;
   VIEWS.scrap = async function (el) {
-    var list = await API.call('scrap.list', { all: scrapAll }), edit = can('engineer');
-    el.innerHTML = '<div class="card"><div class="card-head"><h2>' + (scrapAll ? 'All scrap records' : 'Scrap waiting for disposal') + '</h2><div class="toolbar" style="margin:0">' +
-      '<button type="button" class="btn ghost" id="toggle">' + (scrapAll ? 'Show pending only' : 'Show cleared too') + '</button>' +
-      (edit && !scrapAll ? '<button type="button" class="btn" id="clearBtn">Clear scrap</button>' : '') + '</div></div>' +
-      '<p class="hint" style="margin-top:-6px">Entries arrive automatically from Diagnosis, Resolution and Service Return with their reason. Tick the disposed items and click Clear scrap.</p>' +
+    var list = await API.call('scrap.list', { all: scrapAll }), SC = RMACore.SCR, DAYS = RMACore.SCRAP_DISPOSAL_DAYS;
+    var eng = can('engineer'), head = can('rmahead');
+    function canTick(s) {
+      return (eng && ((s.status === SC.PENDING && s.daysInScrap >= DAYS) || s.status === SC.APPROVED)) || (head && s.status === SC.REQ);
+    }
+    function days(s) {
+      if (s.status === SC.CLEARED) return '<span class="muted">' + s.daysInScrap + ' d</span>';
+      var left = DAYS - s.daysInScrap;
+      return s.daysInScrap >= DAYS ? '<b class="age-hot">' + s.daysInScrap + ' d</b><div class="small" style="color:var(--bad)">Due for disposal</div>' :
+        '<b>' + s.daysInScrap + ' d</b><div class="small muted">' + left + ' d to go</div>';
+    }
+    function stat(s) {
+      var cls = s.status === SC.APPROVED ? 'ok' : s.status === SC.REQ ? 'warn' : s.status === SC.CLEARED ? 'grey' : (s.daysInScrap >= DAYS ? 'bad' : 'warn');
+      var out = '<span class="st ' + cls + '">' + esc(s.status) + '</span>';
+      if (s.status === SC.REQ) out += '<div class="small muted">' + esc(s.disposalReqNo) + ' · by ' + esc(nameOf(s.disposalReqBy)) + '</div>';
+      if (s.status === SC.APPROVED) out += '<div class="small muted">by ' + esc(nameOf(s.disposalBy)) + ' · ' + fmtDate(s.disposalAt) + '</div>';
+      if (s.status === SC.PENDING && s.disposalRemark) out += '<div class="small" style="color:var(--bad)">Rejected by ' + esc(nameOf(s.disposalBy)) + ': ' + esc(s.disposalRemark) + '</div>';
+      return out;
+    }
+    var due = list.filter(function (s) { return s.status === SC.PENDING && s.daysInScrap >= DAYS; }).length;
+    var reqd = list.filter(function (s) { return s.status === SC.REQ; }).length;
+    var appr = list.filter(function (s) { return s.status === SC.APPROVED; }).length;
+    var btns = '<button type="button" class="btn ghost" id="toggle">' + (scrapAll ? 'Hide cleared' : 'Show cleared too') + '</button>' +
+      (eng ? '<button type="button" class="btn" id="reqBtn">Send disposal request to RMA Head</button><button type="button" class="btn ok" id="clearBtn">Clear scrap (approved)</button>' : '') +
+      (head ? '<button type="button" class="btn ok" id="apBtn">Approve selected</button><button type="button" class="btn bad" id="rjBtn">Reject selected</button>' : '');
+    var notes = (eng && due ? '<div class="note warn">' + due + ' item(s) are ' + DAYS + '+ days in scrap. Tick them and click <b>Send disposal request to RMA Head</b>.</div>' : '') +
+      (eng && appr ? '<div class="note ok">' + appr + ' item(s) approved for disposal. Dispose of them, tick and click <b>Clear scrap</b>.</div>' : '') +
+      (head && reqd ? '<div class="note info">' + reqd + ' item(s) waiting for your approval. Tick them and click <b>Approve selected</b> or <b>Reject selected</b>.</div>' : '');
+    el.innerHTML = '<div class="card"><div class="card-head"><h2>' + (scrapAll ? 'All scrap records' : 'Scrap register') + '</h2><div class="toolbar" style="margin:0">' + btns + '</div></div>' +
+      '<p class="hint" style="margin-top:-6px">Entries arrive automatically from Diagnosis, Resolution and Service Return. After ' + DAYS + ' days in scrap the engineer sends them to the RMA Head; approved items are then disposed of and cleared.</p>' + notes +
       table([
-        { label: edit && !scrapAll ? '<input type="checkbox" id="allChk" aria-label="Select all">' : '', render: function (s) { return edit && s.status === 'Pending' ? '<input type="checkbox" class="rowChk" value="' + esc(s.scrapId) + '" aria-label="Select ' + esc(s.scrapId) + '">' : ''; } },
+        { label: '<input type="checkbox" id="allChk" aria-label="Select all">', render: function (s) { return canTick(s) ? '<input type="checkbox" class="rowChk" value="' + esc(s.scrapId) + '" data-st="' + esc(s.status) + '" aria-label="Select ' + esc(s.scrapId) + '">' : ''; } },
         { label: 'Scrap ID', key: 'scrapId' }, { label: 'Source', key: 'source' }, { label: 'Record no', render: function (s) { return s.source === 'RMA' ? rmaLink(s.sourceNo) : esc(s.sourceNo); } },
         { label: 'Item', key: 'itemType' }, { label: 'Model + serial', key: 'modelSerial' }, { label: 'Scrap reason', key: 'reason' },
-        { label: 'Received', render: function (s) { return fmtDate(s.receivedDate); } }, { label: 'Status', render: function (s) { return badge(s.status); } },
-        { label: '', render: function (s) { return edit && s.status === 'Pending' ? '<button type="button" class="btn ghost sm" data-ed="' + esc(s.scrapId) + '">Edit</button>' : ''; } }
-      ], list, { empty: 'No scrap waiting.' }) + '</div>';
+        { label: 'Received', render: function (s) { return fmtDate(s.receivedDate); } }, { label: 'Days in scrap', render: days }, { label: 'Status', render: stat },
+        { label: '', render: function (s) { return eng && s.status === SC.PENDING ? '<button type="button" class="btn ghost sm" data-ed="' + esc(s.scrapId) + '">Edit</button>' : ''; } }
+      ], list.slice().sort(function (a, b) { return b.daysInScrap - a.daysInScrap; }), { empty: 'No scrap waiting.' }) + '</div>';
+    function picked(st) { return $$('.rowChk:checked', el).filter(function (c) { return !st || c.dataset.st === st; }).map(function (c) { return c.value; }); }
+    function reload() { refreshCounts(); VIEWS.scrap(el); }
     $('#toggle', el).onclick = function () { scrapAll = !scrapAll; VIEWS.scrap(el); };
     var allc = $('#allChk', el); if (allc) allc.onchange = function () { $$('.rowChk', el).forEach(function (c) { c.checked = allc.checked; }); };
+    var rb = $('#reqBtn', el);
+    if (rb) rb.onclick = function () {
+      var ids = picked(SC.PENDING);
+      if (!ids.length) { toast('Tick the items that are ' + DAYS + '+ days in scrap', 'bad'); return; }
+      run(rb, async function () { var r = await API.call('scrap.requestDisposal', { ids: ids }); toast(r.requestNo + ': ' + r.count + ' item(s) sent to RMA Head', 'ok'); reload(); });
+    };
     var cb = $('#clearBtn', el);
     if (cb) cb.onclick = function () {
-      var ids = $$('.rowChk:checked', el).map(function (c) { return c.value; });
-      if (ids.length && !confirm('Clear ' + ids.length + ' scrap item(s)? They leave this list but stay in reports.')) return;
-      run(cb, async function () { var r = await API.call('scrap.clear', { ids: ids }); toast(r.count + ' item(s) cleared', 'ok'); refreshCounts(); VIEWS.scrap(el); });
+      var ids = picked(SC.APPROVED);
+      if (!ids.length) { toast('Tick items approved for disposal', 'bad'); return; }
+      if (!confirm('Clear ' + ids.length + ' disposed item(s)? They leave this list but stay in reports.')) return;
+      run(cb, async function () { var r = await API.call('scrap.clear', { ids: ids }); toast(r.count + ' item(s) cleared', 'ok'); reload(); });
+    };
+    var ab = $('#apBtn', el);
+    if (ab) ab.onclick = function () {
+      var ids = picked(SC.REQ);
+      if (!ids.length) { toast('Tick the requests to approve', 'bad'); return; }
+      run(ab, async function () { var r = await API.call('scrap.decideDisposal', { ids: ids, approve: true }); toast(r.count + ' item(s) approved for disposal', 'ok'); reload(); });
+    };
+    var jb = $('#rjBtn', el);
+    if (jb) jb.onclick = function () {
+      var ids = picked(SC.REQ);
+      if (!ids.length) { toast('Tick the requests to reject', 'bad'); return; }
+      askReason('Reject ' + ids.length + ' disposal request(s)', async function (reason) {
+        var r = await API.call('scrap.decideDisposal', { ids: ids, approve: false, reason: reason }); toast(r.count + ' item(s) rejected – sent back to engineer'); reload();
+      });
     };
     $$('[data-ed]', el).forEach(function (b) { b.onclick = function () {
       var s = list.filter(function (x) { return x.scrapId === b.dataset.ed; })[0];
@@ -912,6 +961,29 @@
         onOk: async function (b2, close) { var f = readForm(b2); f.scrapId = s.scrapId; await API.call('scrap.update', f); close(); VIEWS.scrap(el); } });
     }; });
   };
+
+  // On opening the portal, an engineer is reminded of scrap that is 60+ days old (once per sign-in).
+  async function scrapReminder() {
+    if (!BOOT || !BOOT.scrapDue || role() !== 'engineer') return;
+    var key = 'netfox-scrap-reminder-' + BOOT.user.username;
+    try { if (sessionStorage.getItem(key)) return; sessionStorage.setItem(key, '1'); } catch (e) {}
+    var SC = RMACore.SCR, DAYS = RMACore.SCRAP_DISPOSAL_DAYS;
+    var due = (await API.call('scrap.list', { all: false })).filter(function (s) { return s.status === SC.PENDING && s.daysInScrap >= DAYS; });
+    if (!due.length || $('#modal-root').children.length) return;
+    modal({ title: due.length + ' scrap item(s) are ' + DAYS + '+ days old', wide: true, okText: 'Send request to RMA Head', cancelText: 'Later',
+      body: '<div class="note warn">These items have been in scrap for ' + DAYS + ' days or more. Send them to the RMA Head for disposal approval.</div>' +
+        table([{ label: '<input type="checkbox" id="remAll" checked aria-label="Select all">', render: function (s) { return '<input type="checkbox" class="remChk" value="' + esc(s.scrapId) + '" checked aria-label="Select ' + esc(s.scrapId) + '">'; } },
+          { label: 'Scrap ID', key: 'scrapId' }, { label: 'Item', key: 'itemType' }, { label: 'Model + serial', key: 'modelSerial' }, { label: 'Reason', key: 'reason' },
+          { label: 'Days in scrap', render: function (s) { return '<b class="age-hot">' + s.daysInScrap + ' d</b>'; } }], due),
+      onOpen: function (b) { $('#remAll', b).onchange = function () { var on = this.checked; $$('.remChk', b).forEach(function (c) { c.checked = on; }); }; },
+      onOk: async function (b, close) {
+        var ids = $$('.remChk:checked', b).map(function (c) { return c.value; });
+        if (!ids.length) throw new Error('Tick at least one item');
+        var r = await API.call('scrap.requestDisposal', { ids: ids });
+        toast(r.requestNo + ': ' + r.count + ' item(s) sent to RMA Head', 'ok'); close(); refreshCounts();
+        if ((location.hash || '').indexOf('#scrap') === 0) VIEWS.scrap($('#view'));
+      } });
+  }
 
   /* ================= Reports ================= */
   var repTab = 'rma', repScope = 'open', repQ = '';
@@ -962,7 +1034,8 @@
     el.innerHTML = '<div class="card"><div class="card-head"><h2>Users</h2><button type="button" class="btn" id="addU">+ Add user</button></div>' +
       table([{ label: 'Username', key: 'username' }, { label: 'Name', key: 'name' }, { label: 'Role', key: 'roleName' }, { label: 'Email', key: 'email' },
         { label: 'Active', render: function (u) { return u.active ? badge('Active') : badge('Disabled'); } },
-        { label: '', render: function (u) { return '<button type="button" class="btn ghost sm" data-ed="' + esc(u.username) + '">Edit</button><button type="button" class="btn ghost sm" data-pw="' + esc(u.username) + '">Reset password</button>'; } }], users) +
+        { label: '', render: function (u) { return '<button type="button" class="btn ghost sm" data-ed="' + esc(u.username) + '">Edit</button><button type="button" class="btn ghost sm" data-pw="' + esc(u.username) + '">Reset password</button>' +
+          (u.username === BOOT.user.username ? '' : '<button type="button" class="btn bad sm" data-del="' + esc(u.username) + '">Delete</button>'); } }], users) +
       '<p class="hint">The RMA Head must have an email address to receive the daily list of cases pending more than ' + RMACore.PENDING_ALERT_DAYS + ' days. Engineers and coordinators need one for request and rejection emails.</p></div>' +
       '<div class="card"><div class="card-head"><h2>Daily pending alert</h2><button type="button" class="btn ghost" id="alertNow">Send now</button></div><p class="hint" style="margin:0">Sent automatically every day to all RMA Head users. Use “Send now” to test it.</p></div>' +
       '<div class="card"><h2>Dropdown lists (masters)</h2><p class="hint" style="margin:0">Categories, models, branches, vendors, accessories and reasons are kept in the <b>Masters</b> tab of the Google Sheet (columns: type, value, parent). Add a row there and it appears in the portal after the next sign-in.</p></div>' +
@@ -978,6 +1051,14 @@
     }
     $('#addU', el).onclick = function () { userForm(null); };
     $$('[data-ed]', el).forEach(function (b) { b.onclick = function () { userForm(users.filter(function (u) { return u.username === b.dataset.ed; })[0]); }; });
+    $$('[data-del]', el).forEach(function (b) { b.onclick = function () {
+      var x = users.filter(function (u) { return u.username === b.dataset.del; })[0];
+      modal({ title: 'Delete user ' + x.username, okText: 'Delete user', okClass: 'bad',
+        body: '<div class="note bad">Delete <b>' + esc(x.name) + '</b> (' + esc(x.username) + ', ' + esc(x.roleName) + ')? They are signed out and can no longer log in. ' +
+          'Cases they handled keep their username in the history. This cannot be undone.</div>' +
+          '<p class="hint">To block someone only for a while, use <b>Edit → Status: Disabled</b> instead.</p>',
+        onOk: async function (b2, close) { await API.call('users.delete', { username: x.username }); toast('User ' + x.username + ' deleted', 'ok'); close(); VIEWS.users(el); } });
+    }; });
     $$('[data-pw]', el).forEach(function (b) { b.onclick = function () {
       modal({ title: 'Reset password · ' + b.dataset.pw, body: F('New password', inp('password', '', { type: 'password' }), { req: true, hint: 'At least 6 characters' }), okText: 'Reset',
         onOk: async function (b2, close) { await API.call('users.resetPassword', { username: b.dataset.pw, password: $('input', b2).value }); toast('Password reset', 'ok'); close(); } });

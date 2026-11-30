@@ -33,7 +33,8 @@ var RMACore = (function () {
       'faultDescription', 'decidedBy', 'decidedAt', 'rejectReason', 'vendor', 'sendDate', 'sendDc',
       'returnDate', 'vendorInvDc', 'serviceCharge', 'remarks', 'result', 'returnedBy'],
     Stock: ['stockInId', 'type', 'receivedDate', 'invDc', 'partType', 'partModel', 'compatibleSwitch', 'qty', 'refNo', 'createdBy', 'createdAt'],
-    Scrap: ['scrapId', 'source', 'sourceNo', 'itemType', 'modelSerial', 'reason', 'receivedDate', 'status', 'createdBy', 'clearedBy', 'clearedAt'],
+    Scrap: ['scrapId', 'source', 'sourceNo', 'itemType', 'modelSerial', 'reason', 'receivedDate', 'status', 'createdBy', 'clearedBy', 'clearedAt',
+      'disposalReqNo', 'disposalReqBy', 'disposalReqAt', 'disposalBy', 'disposalAt', 'disposalRemark'],
     Masters: ['type', 'value', 'parent'],
     Log: ['at', 'user', 'action', 'ref', 'detail']
   };
@@ -147,6 +148,12 @@ var RMACore = (function () {
     db.insert('Stock', row);
     return row;
   }
+  // Scrap disposal: items older than SCRAP_DISPOSAL_DAYS are sent to the RMA Head for approval before clearing.
+  var SCRAP_DISPOSAL_DAYS = 60;
+  var SCR = { PENDING: 'Pending', REQ: 'Disposal requested', APPROVED: 'Approved for disposal', CLEARED: 'Cleared' };
+  function scrapAge(sc) { var o = {}; for (var k in sc) o[k] = sc[k]; o.daysInScrap = daysSince(sc.receivedDate); return o; }
+  function scrapDue(db) { return db.all('Scrap').filter(function (sc) { return sc.status === SCR.PENDING && daysSince(sc.receivedDate) >= SCRAP_DISPOSAL_DAYS; }); }
+
   function addScrap(db, user, source, sourceNo, itemType, modelSerial, reason) {
     var row = {
       scrapId: nextId(db, 'Scrap', 'scrapId', 'SCR'), source: source, sourceNo: sourceNo, itemType: itemType,
@@ -302,7 +309,9 @@ var RMACore = (function () {
     });
     var engineers = usersByRole(db, 'engineer').map(function (x) { return { username: x.username, name: x.name }; });
     var coords = usersByRole(db, 'coordinator').map(function (x) { return { username: x.username, name: x.name }; });
-    return { user: publicUser(u), masters: masters, engineers: engineers, coordinators: coords, counts: navCounts(db, u),
+    var heads = db.all('Users').filter(function (x) { return x.role === 'rmahead' || x.role === 'superadmin'; }).map(function (x) { return { username: x.username, name: x.name }; });
+    return { user: publicUser(u), masters: masters, engineers: engineers, coordinators: coords, heads: heads, counts: navCounts(db, u),
+      scrapDue: (u.role === 'engineer' || u.role === 'superadmin') ? scrapDue(db).length : 0,
       constants: { S: S, ACT: ACT, ROLES: ROLES, PENDING_ALERT_DAYS: PENDING_ALERT_DAYS } };
   } };
 
@@ -319,7 +328,12 @@ var RMACore = (function () {
       c.diagnosis = n(function (r) { return [S.DIAG, S.WAIT_SPARE, S.WAIT_SERVICE].indexOf(r.status) >= 0; });
       c.resolution = n(function (r) { return r.status === S.RES; });
       c.rmaout = n(function (r) { return r.status === S.OUT || r.status === S.OUT_REJ; });
-      c.scrap = db.all('Scrap').filter(function (s) { return s.status === 'Pending'; }).length;
+      // engineer: items 60+ days old to send for approval, plus approved items to clear
+      c.scrap = scrapDue(db).length + db.all('Scrap').filter(function (s) { return s.status === SCR.APPROVED; }).length;
+    }
+    if (u.role === 'rmahead' || u.role === 'superadmin') {
+      var reqd = db.all('Scrap').filter(function (s) { return s.status === SCR.REQ; }).length;
+      c.scrap = (c.scrap || 0) + reqd;
     }
     return c;
   }
@@ -344,7 +358,7 @@ var RMACore = (function () {
         over6: open.filter(function (r) { return r.ageDays > PENDING_ALERT_DAYS; }).length,
         closedThisMonth: rows.filter(function (r) { return r.status === S.CLOSED && str(r.closedAt).slice(0, 7) === today().slice(0, 7); }).length,
         atVendor: svc.filter(function (s) { return s.status === 'At vendor'; }).length,
-        scrapPending: scrap.filter(function (s) { return s.status === 'Pending'; }).length,
+        scrapPending: scrap.filter(function (s) { return s.status !== SCR.CLEARED; }).length,
         waitingSpare: open.filter(function (r) { return r.status === S.WAIT_SPARE || r.status === S.WAIT_SERVICE; }).length
       },
       byStatus: byStatus, ageing: ageing, over6: over, stock: stock.slice(0, 8), counts: navCounts(db, u)
@@ -719,16 +733,64 @@ var RMACore = (function () {
 
   /* ----- Scrap (engineer) ----- */
   A['scrap.list'] = { roles: ['engineer', 'rmahead', 'coordinator'], run: function (db, u, d) {
-    return db.all('Scrap').filter(function (s) { return d && d.all ? true : s.status === 'Pending'; });
+    return db.all('Scrap').filter(function (s) { return d && d.all ? true : s.status !== SCR.CLEARED; }).map(scrapAge);
   } };
   A['scrap.update'] = { roles: ['engineer'], run: function (db, u, d) {
     var s = find(db, 'Scrap', 'scrapId', d.scrapId); if (!s) throw new Error('Scrap ID not found');
+    if (s.status !== SCR.PENDING) throw new Error(s.scrapId + ' is ' + s.status + ' and cannot be edited');
     db.update('Scrap', 'scrapId', s.scrapId, { itemType: req(d.itemType, 'Item type'), reason: req(d.reason, 'Scrap reason') });
     return { ok: true };
   } };
+  A['scrap.requestDisposal'] = { roles: ['engineer'], run: function (db, u, d) {
+    var ids = d.ids || []; if (!ids.length) throw new Error('Tick the scrap items to send for approval');
+    var items = ids.map(function (id) {
+      var sc = find(db, 'Scrap', 'scrapId', id); if (!sc) throw new Error(id + ' not found');
+      if (sc.status !== SCR.PENDING) throw new Error(id + ' is already ' + sc.status);
+      if (daysSince(sc.receivedDate) < SCRAP_DISPOSAL_DAYS) throw new Error(id + ' is only ' + daysSince(sc.receivedDate) + ' days in scrap (needs ' + SCRAP_DISPOSAL_DAYS + ')');
+      return sc;
+    });
+    var no = nextId(db, 'Scrap', 'disposalReqNo', 'SDR');
+    items.forEach(function (sc) {
+      db.update('Scrap', 'scrapId', sc.scrapId, { status: SCR.REQ, disposalReqNo: no, disposalReqBy: u.username, disposalReqAt: nowIso(), disposalBy: '', disposalAt: '', disposalRemark: '' });
+    });
+    mail(db, emailsOf(usersByRole(db, 'rmahead')), 'Scrap disposal approval needed: ' + no + ' (' + items.length + ' item(s))',
+      u.name + ' requests approval to dispose of these scrap items (' + SCRAP_DISPOSAL_DAYS + '+ days in scrap):\n\n' +
+      items.map(function (sc) { return '• ' + sc.scrapId + ' · ' + sc.itemType + ' · ' + sc.modelSerial + ' · ' + sc.reason + ' · ' + daysSince(sc.receivedDate) + ' days'; }).join('\n') +
+      '\n\nPlease approve or reject in the RMA Portal → Scrap Register.');
+    log(db, u, 'scrap.requestDisposal', ids.join(','), no);
+    return { requestNo: no, count: items.length };
+  } };
+  A['scrap.decideDisposal'] = { roles: ['rmahead'], run: function (db, u, d) {
+    var ids = d.ids || []; if (!ids.length) throw new Error('Tick the requests to approve or reject');
+    var reason = d.approve ? '' : req(d.reason, 'Reject reason');
+    var items = ids.map(function (id) {
+      var sc = find(db, 'Scrap', 'scrapId', id); if (!sc) throw new Error(id + ' not found');
+      if (sc.status !== SCR.REQ) throw new Error(id + ' is not waiting for approval');
+      return sc;
+    });
+    var byReq = {};
+    items.forEach(function (sc) {
+      db.update('Scrap', 'scrapId', sc.scrapId, d.approve ?
+        { status: SCR.APPROVED, disposalBy: u.username, disposalAt: nowIso(), disposalRemark: '' } :
+        { status: SCR.PENDING, disposalBy: u.username, disposalAt: nowIso(), disposalRemark: reason });
+      (byReq[sc.disposalReqBy] = byReq[sc.disposalReqBy] || []).push(sc);
+    });
+    Object.keys(byReq).forEach(function (who) {
+      mail(db, userEmail(db, who), 'Scrap disposal ' + (d.approve ? 'approved' : 'rejected') + ' (' + byReq[who].length + ' item(s))',
+        u.name + (d.approve ? ' approved disposal of:' : ' rejected disposal of:') + '\n\n' +
+        byReq[who].map(function (sc) { return '• ' + sc.scrapId + ' · ' + sc.itemType + ' · ' + sc.modelSerial; }).join('\n') +
+        (d.approve ? '\n\nDispose of the items and click Clear scrap in the RMA Portal.' : '\n\nReason: ' + reason));
+    });
+    log(db, u, d.approve ? 'scrap.disposalApprove' : 'scrap.disposalReject', ids.join(','), reason);
+    return { count: items.length };
+  } };
   A['scrap.clear'] = { roles: ['engineer'], run: function (db, u, d) {
     var ids = d.ids || []; if (!ids.length) throw new Error('Tick the disposed items first');
-    ids.forEach(function (id) { db.update('Scrap', 'scrapId', id, { status: 'Cleared', clearedBy: u.username, clearedAt: nowIso() }); });
+    ids.forEach(function (id) {
+      var sc = find(db, 'Scrap', 'scrapId', id); if (!sc) throw new Error(id + ' not found');
+      if (sc.status !== SCR.APPROVED) throw new Error(id + ' is not approved for disposal by the RMA Head yet');
+    });
+    ids.forEach(function (id) { db.update('Scrap', 'scrapId', id, { status: SCR.CLEARED, clearedBy: u.username, clearedAt: nowIso() }); });
     log(db, u, 'scrap.clear', ids.join(','), '');
     return { count: ids.length };
   } };
@@ -773,6 +835,20 @@ var RMACore = (function () {
     log(db, u, 'users.save', username, f.role);
     return { ok: true };
   } };
+  A['users.delete'] = { roles: ['superadmin'], run: function (db, u, d) {
+    var name = str(d.username).toLowerCase(), x = find(db, 'Users', 'username', name);
+    if (!x) throw new Error('User not found');
+    if (name === u.username) throw new Error('You cannot delete your own account');
+    if (x.role === 'superadmin' && db.all('Users').filter(function (y) { return y.role === 'superadmin' && str(y.active) !== 'false'; }).length <= 1) {
+      throw new Error('At least one active Superadmin must remain');
+    }
+    db.all('Sessions').filter(function (s) { return s.username === name; }).forEach(function (s) { cacheDel(db, 's:' + s.token); db.remove('Sessions', 'token', s.token); });
+    db.remove('Users', 'username', name);
+    cacheDel(db, 'u:' + name);
+    log(db, u, 'users.delete', name, x.name + ' (' + (ROLES[x.role] || x.role) + ')');
+    return { ok: true };
+  } };
+
   A['users.resetPassword'] = { roles: ['superadmin'], run: function (db, u, d) {
     cacheDel(db, 'u:' + str((d.fields && d.fields.username) || d.username || u.username).toLowerCase()); cacheDel(db, 'u:' + u.username);
     var x = find(db, 'Users', 'username', d.username); if (!x) throw new Error('User not found');
@@ -842,7 +918,7 @@ var RMACore = (function () {
     }
   }
 
-  return { handle: handle, setup: setup, READ_ACTIONS: READ_ACTIONS, pendingAlert: pendingAlert, SCHEMA: SCHEMA, S: S, ACT: ACT, ROLES: ROLES,
+  return { handle: handle, setup: setup, READ_ACTIONS: READ_ACTIONS, SCRAP_DISPOSAL_DAYS: SCRAP_DISPOSAL_DAYS, SCR: SCR, pendingAlert: pendingAlert, SCHEMA: SCHEMA, S: S, ACT: ACT, ROLES: ROLES,
     NO_ISSUES: NO_ISSUES, PHOTO_MAX_BYTES: PHOTO_MAX_BYTES, PHOTO_MAX_COUNT: PHOTO_MAX_COUNT,
     allowedActions: allowedActions, unitNeedsApproval: unitNeedsApproval, UNIT_APPROVERS: UNIT_APPROVERS, hashPw: hashPw, DEFAULT_MASTERS: DEFAULT_MASTERS, PENDING_ALERT_DAYS: PENDING_ALERT_DAYS };
 })();
