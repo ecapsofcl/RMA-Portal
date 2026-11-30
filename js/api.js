@@ -1,9 +1,8 @@
-/* Talks to the Google Apps Script backend, or to the in-browser demo when no API_URL is set.
+/* Talks to the Google Apps Script backend (API_URL in config.js).
  * Speed: lists already loaded are shown instantly from memory and refreshed in the background;
  * any save clears that memory so the next screen always shows fresh data. */
 window.API = (function () {
   var cfg = window.RMA_CONFIG || {};
-  var demo = !cfg.API_URL;
   var TOKEN_KEY = 'netfox-rma-token';
   var READ = (window.RMACore && RMACore.READ_ACTIONS) || [];
   var FRESH_MS = 5000;          // a list fetched in the last 5 s is not fetched again
@@ -23,11 +22,8 @@ window.API = (function () {
     var res;
     progress(1);
     try {
-      if (demo) {
-        await new Promise(function (r) { setTimeout(r, 60); });
-        res = DemoBackend.handle(body);
-        if (res.demoMails && res.demoMails.length && window.onDemoMail) window.onDemoMail(res.demoMails);
-      } else {
+      if (!cfg.API_URL) throw new Error('The portal is not connected: set API_URL in config.js.');
+      {
         var resp;
         try {
           // text/plain avoids a CORS pre-flight, which Apps Script does not answer.
@@ -64,7 +60,6 @@ window.API = (function () {
       memo = {}; gen++;         // data changed: forget cached lists
       return out;
     }
-    if (demo) return send(action, data);
     var key = action + '|' + JSON.stringify(data || {}), c = memo[key];
     if (c && !opts.fresh) {
       if (Date.now() - c.at > FRESH_MS) {
@@ -80,7 +75,7 @@ window.API = (function () {
 
   // Loads lists in the background (3 at a time) so the first visit to each screen is instant.
   function prefetch(list) {
-    if (demo) return;
+    if (!cfg.API_URL) return;
     var i = 0;
     function next() {
       if (i >= list.length || !token) return;
@@ -92,7 +87,7 @@ window.API = (function () {
   }
 
   return {
-    demo: demo,
+    connected: !!cfg.API_URL,
     call: call,
     prefetch: prefetch,
     login: async function (u, p) { var d = await send('login', { username: u, password: p }); setToken(d.token); return d; },

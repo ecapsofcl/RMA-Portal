@@ -199,7 +199,6 @@
   var isSA = function () { return role() === 'superadmin'; };
   function can(r) { return isSA() || role() === r; }
 
-  window.onDemoMail = function (mails) { mails.forEach(function (m) { toast('Email (demo): ' + m.subject.replace('[RMA Portal] ', '') + ' → ' + m.to); }); };
   window.onSessionEnd = function (msg) { BOOT = null; toast(msg, 'bad'); renderLogin(); };
 
   document.addEventListener('click', function (e) {
@@ -220,8 +219,7 @@
       F('Username', inp('username', '', { id: 'lu' }), { req: true }) + '<div style="height:12px"></div>' +
       F('Password', inp('password', '', { id: 'lp', type: 'password' }), { req: true }) +
       '<div class="actions" style="justify-content:stretch"><button class="btn" style="width:100%;justify-content:center" type="submit">Sign in</button></div>' +
-      (API.demo ? '<div class="demo-box"><b>Demo mode</b> – data stays in this browser. Password for all: <b>demo123</b><br>' +
-        'Coordinator: <b>gayathri</b> · Engineer: <b>eng1</b> · RMA Head: <b>head</b> · Superadmin: <b>admin</b></div>' : '') +
+      (API.connected ? '' : '<div class="note bad" style="margin-top:20px">The portal is not connected to the Google Sheet. Set API_URL in config.js.</div>') +
       '</form></section></div>';
     $('#lu').setAttribute('autocomplete', 'username');
     $('#lp').setAttribute('autocomplete', 'current-password');
@@ -288,7 +286,7 @@
       '<div class="portal-name">' + esc(cfg.PORTAL_NAME || 'Netfox RMA Portal') + '</div></div>' +
       '<nav class="nav" id="nav" aria-label="Main"></nav>' +
       '<div class="side-foot">' + esc(cfg.COMPANY_NAME || '') + ' · Firewall excluded</div></aside>' +
-      '<div class="main">' + (API.demo ? '<div class="demo-banner">Demo mode – data is stored only in this browser. Set API_URL in config.js to connect your Google Sheet.</div>' : '') +
+      '<div class="main">' + '' +
       '<header class="topbar"><button type="button" class="btn ghost sm menu-btn" id="menuBtn" aria-label="Menu">☰</button>' +
       '<div class="title"><div class="crumb" id="crumb"></div><h1 id="pageTitle"></h1></div>' +
       '<div class="userchip"><div class="avatar" aria-hidden="true">' + esc((u.name || u.username).slice(0, 1).toUpperCase()) + '</div>' +
@@ -968,8 +966,7 @@
       '<p class="hint">The RMA Head must have an email address to receive the daily list of cases pending more than ' + RMACore.PENDING_ALERT_DAYS + ' days. Engineers and coordinators need one for request and rejection emails.</p></div>' +
       '<div class="card"><div class="card-head"><h2>Daily pending alert</h2><button type="button" class="btn ghost" id="alertNow">Send now</button></div><p class="hint" style="margin:0">Sent automatically every day to all RMA Head users. Use “Send now” to test it.</p></div>' +
       '<div class="card"><h2>Dropdown lists (masters)</h2><p class="hint" style="margin:0">Categories, models, branches, vendors, accessories and reasons are kept in the <b>Masters</b> tab of the Google Sheet (columns: type, value, parent). Add a row there and it appears in the portal after the next sign-in.</p></div>' +
-      (API.demo ? '<div class="card"><div class="card-head"><h2>Demo outbox (emails the portal would send)</h2><button type="button" class="btn bad" id="resetDemo">Reset demo data</button></div>' +
-        table([{ label: 'When', render: function (m) { return esc(String(m.at).replace('T', ' ').slice(0, 16)); } }, { label: 'To', key: 'to' }, { label: 'Subject', key: 'subject' }], DemoBackend.outbox().slice(0, 30), { empty: 'No emails yet.' }) + '</div>' : '');
+      '';
     function userForm(u) {
       var isNew = !u; u = u || { active: true };
       modal({ title: isNew ? 'Add user' : 'Edit ' + u.username, body: '<div class="form-grid">' +
@@ -986,8 +983,6 @@
         onOk: async function (b2, close) { await API.call('users.resetPassword', { username: b.dataset.pw, password: $('input', b2).value }); toast('Password reset', 'ok'); close(); } });
     }; });
     $('#alertNow', el).onclick = function () { run(this, async function () { var r = await API.call('alert.runNow'); toast(r.sent ? 'Alert sent: ' + r.count + ' case(s)' : 'Not sent – ' + (r.count ? 'no RMA Head email set' : 'no case older than 6 days')); }); };
-    var rd = $('#resetDemo', el);
-    if (rd) rd.onclick = function () { if (confirm('Delete all demo data and start again?')) { DemoBackend.reset(); API.logout(); location.hash = ''; location.reload(); } };
   };
 
   /* ================= case detail & password ================= */
