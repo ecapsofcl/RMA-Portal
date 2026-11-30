@@ -1,5 +1,6 @@
 :root {
-  --navy: #13233A; --navy-2: #1C3352; --blue: #1F4E79; --blue-2: #2A6399; --orange: #E07A2E; --orange-d: #A94F0C;
+  /* eCAPS brand: logo blue #0A5B85 */
+  --navy: #063A57; --navy-2: #0A4C70; --blue: #0A5B85; --blue-2: #1272A6; --sky: #7FCBEF; --sky-d: #3BA7DB; --orange: #0A5B85; --orange-d: #063A57;
   --bg: #F3F5F8; --card: #FFFFFF; --line: #DDE3EA; --line-2: #C5CED8; --text: #1B2430; --muted: #5A6676;
   --ok: #1E7A45; --ok-bg: #E6F4EA; --warn: #8A5300; --warn-bg: #FDF1DC; --bad: #A3261B; --bad-bg: #FCE9E7;
   --info: #0C447C; --info-bg: #E3EEF9; --radius: 10px;
@@ -15,9 +16,14 @@ h2 { font-size: 16px; margin: 0 0 12px; }
 .small { font-size: 12px; }
 
 /* ---------- login ---------- */
-.login-wrap { min-height: 100%; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-.login-brand { background: var(--navy); color: #fff; padding: 56px; display: flex; flex-direction: column; justify-content: space-between; position: relative; overflow: hidden; }
-.login-brand::after { content: ""; position: absolute; right: -120px; bottom: -120px; width: 360px; height: 360px; border-radius: 50%; border: 48px solid rgba(224,122,46,.25); }
+.login-wrap { min-height: 100vh; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.login-brand { background: linear-gradient(150deg, #0A5B85 0%, #063A57 70%, #042A40 100%); color: #fff; padding: 56px; display: flex; flex-direction: column; justify-content: space-between; position: relative; overflow: hidden; }
+.login-brand::after { content: ""; position: absolute; right: -120px; bottom: -120px; width: 360px; height: 360px; border-radius: 50%; border: 48px solid rgba(127,203,239,.16); }
+.login-brand::before { content: ""; position: absolute; right: 60px; top: -90px; width: 220px; height: 220px; border-radius: 50%; border: 28px solid rgba(255,255,255,.06); }
+.login-brand > * { position: relative; z-index: 1; }
+.login-brand .logo-box { padding: 14px 20px; border-radius: 14px; box-shadow: 0 10px 30px rgba(0,0,0,.18); }
+.login-brand .logo-box img { max-height: 72px; max-width: 280px; }
+.login-form { background: #fff; }
 .login-brand h1 { font-size: 34px; line-height: 1.15; margin: 24px 0 12px; }
 .login-brand p { color: #C9D3DF; max-width: 420px; line-height: 1.6; }
 .login-form { display: flex; align-items: center; justify-content: center; padding: 32px; }
@@ -25,12 +31,12 @@ h2 { font-size: 16px; margin: 0 0 12px; }
 .login-card h2 { font-size: 22px; margin-bottom: 4px; }
 .brand-logo { display: flex; align-items: center; gap: 12px; }
 .logo-box { background: #fff; border-radius: 10px; padding: 8px 12px; display: inline-flex; align-items: center; min-height: 44px; }
-.logo-box img { max-height: 36px; max-width: 160px; display: block; }
+.logo-box img { max-height: 44px; max-width: 190px; display: block; }
 .logo-text { font-weight: 700; color: var(--navy); font-size: 18px; letter-spacing: .5px; }
 .demo-box { margin-top: 20px; background: var(--info-bg); color: var(--info); border-radius: 8px; padding: 12px 14px; font-size: 13px; line-height: 1.6; }
 
 /* ---------- shell ---------- */
-.shell { display: flex; min-height: 100%; }
+.shell { display: flex; min-height: 100vh; }
 .sidebar { width: 248px; flex: 0 0 248px; background: var(--navy); color: #D6E2EE; display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; overflow-y: auto; }
 .sidebar .side-head { padding: 18px 16px 14px; border-bottom: 1px solid rgba(255,255,255,.08); }
 .sidebar .portal-name { margin-top: 10px; font-weight: 600; color: #fff; font-size: 14px; }
@@ -38,8 +44,8 @@ h2 { font-size: 16px; margin: 0 0 12px; }
 .nav .grp { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: #8FA3BA; padding: 14px 10px 6px; }
 .nav a { display: flex; align-items: center; justify-content: space-between; gap: 8px; text-decoration: none; color: #D6E2EE; padding: 9px 12px; border-radius: 8px; font-weight: 500; }
 .nav a:hover { background: var(--navy-2); color: #fff; }
-.nav a.on { background: var(--blue); color: #fff; }
-.nav .badge { background: var(--orange); color: #fff; border-radius: 999px; font-size: 11px; font-weight: 700; padding: 1px 8px; min-width: 22px; text-align: center; }
+.nav a.on { background: var(--blue); color: #fff; box-shadow: inset 3px 0 0 var(--sky); }
+.nav .badge { background: var(--sky); color: #052F46; border-radius: 999px; font-size: 11px; font-weight: 700; padding: 1px 8px; min-width: 22px; text-align: center; }
 .side-foot { margin-top: auto; padding: 14px 16px; font-size: 12px; color: #8FA3BA; border-top: 1px solid rgba(255,255,255,.08); }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .topbar { background: #fff; border-bottom: 1px solid var(--line); padding: 12px 24px; display: flex; align-items: center; gap: 16px; position: sticky; top: 0; z-index: 5; }
@@ -177,5 +183,5 @@ h3.sec .hint { text-transform: none; letter-spacing: 0; font-weight: 400; }
 label.upl { cursor: pointer; width: max-content; }
 
 /* activity bar shown while the portal is talking to the server */
-#netbar { position: fixed; top: 0; left: 0; height: 3px; width: 0; background: var(--orange, #E07A2E); z-index: 9999; opacity: 0; transition: width .3s ease, opacity .3s ease; }
+#netbar { position: fixed; top: 0; left: 0; height: 3px; width: 0; background: var(--sky-d); z-index: 9999; opacity: 0; transition: width .3s ease, opacity .3s ease; }
 #netbar.on { width: 85%; opacity: 1; transition: width 8s cubic-bezier(.1,.7,.2,1), opacity .1s; }
