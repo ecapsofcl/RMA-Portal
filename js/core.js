@@ -22,7 +22,7 @@ var RMACore = (function () {
       'docType', 'docNo', 'category', 'model', 'serial', 'warranty', 'complaint', 'accReceived', 'accessories',
       'rmaInBy', 'rmaInAt', 'rmaInReason',
       'checkedDate', 'checkedBy', 'fullDeviceBurnt', 'mbStatus', 'smpsStatus', 'otherFault', 'spareAvailable', 'action', 'scrapReason',
-      'partReplaced', 'partModelSerial', 'partSource', 'faultyGoesTo', 'faultDescription', 'faultyPartSerial',
+      'partReplaced', 'partModelSerial', 'partSource', 'faultyGoesTo', 'faultDescription', 'faultyPartSerial', 'partsJson',
       'unitModel', 'unitSerial', 'unitInvoice', 'unitDate', 'resolvedBy', 'resolvedAt',
       'outStatus', 'outRequestedBy', 'outRequestedAt', 'outApprovedBy', 'outApprovedAt', 'outReason',
       'returnDate', 'returnTo', 'dcNo', 'dispatchedBy', 'dispatchedAt',
@@ -545,6 +545,18 @@ var RMACore = (function () {
     return db.all('RMA').filter(function (r) { return r.status === S.RES; }).map(withAge);
   } };
 
+  // One replacement entry per faulty part found in Diagnosis: Motherboard issue -> Board, SMPS issue -> SMPS, Other fault -> chosen part.
+  var PART_TYPES = ['Board', 'SMPS', 'SFP', 'Other'], NO_PART = 'No part needed';
+  function partsNeeded(r) {
+    var out = [];
+    if (r.mbStatus === 'Issue') out.push({ key: 'mb', part: 'Board', fixed: true, from: 'Motherboard issue' });
+    if (r.smpsStatus === 'Issue') out.push({ key: 'smps', part: 'SMPS', fixed: true, from: 'SMPS issue' });
+    if (r.otherFault && r.otherFault !== 'None') {
+      out.push({ key: 'other', part: r.otherFault === 'SFP' ? 'SFP' : r.otherFault === 'Fan' ? 'Other' : '', fixed: false, from: 'Other fault: ' + r.otherFault });
+    }
+    return out;
+  }
+
   A['res.save'] = { roles: ['engineer'], run: function (db, u, d) {
     var r = getRma(db, d.rmaNo); mustStatus(r, [S.RES]);
     var f = d.fields || {}, p = { resolvedBy: u.username, resolvedAt: nowIso() };
@@ -552,18 +564,34 @@ var RMACore = (function () {
       p.unitModel = req(f.unitModel, 'Unit replacement model');
       p.outStatus = 'Unit replacement';
     } else {
-      p.partReplaced = oneOf(str(f.partReplaced), ['Board', 'SMPS', 'SFP'], 'Part replaced');
-      p.partModelSerial = req(f.partModelSerial, 'Part model + serial');
-      p.partSource = oneOf(str(f.partSource), ['New', 'Standby'], 'Part source');
-      p.faultyGoesTo = oneOf(str(f.faultyGoesTo), ['Service', 'Scrap'], 'Faulty part goes to');
-      p.faultDescription = req(f.faultDescription, 'Fault description');
-      p.faultyPartSerial = req(f.faultyPartSerial, 'Faulty part model + serial / PCB no');
+      var need = partsNeeded(r), given = Array.isArray(f.parts) ? f.parts : [f];
+      if (!need.length) need = [{ key: 'part', part: '', fixed: false, from: 'Part' }];
+      var parts = need.map(function (n, i) {
+        var g = given[i] || {}, label = n.from + ': ';
+        var part = n.fixed ? n.part : oneOf(str(g.partReplaced), PART_TYPES.concat(n.key === 'other' ? [NO_PART] : []), label + 'Part replaced');
+        if (part === NO_PART) return { from: n.from, partReplaced: NO_PART };
+        var x = { from: n.from, partReplaced: part,
+          partSource: oneOf(str(g.partSource), ['New', 'Standby'], label + 'Part source'),
+          partModelSerial: req(g.partModelSerial, label + 'New part model + serial'),
+          stockPartModel: str(g.stockPartModel),
+          faultyGoesTo: oneOf(str(g.faultyGoesTo), ['Service', 'Scrap'], label + 'Faulty part goes to'),
+          faultyPartSerial: req(g.faultyPartSerial, label + 'Faulty part model + serial / PCB no'),
+          faultDescription: req(g.faultDescription, label + 'Fault description') };
+        if (x.partSource === 'Standby' && !x.stockPartModel) throw new Error(label + 'choose the standby stock item');
+        return x;
+      });
+      var used = parts.filter(function (x) { return x.partReplaced !== NO_PART; });
+      if (!used.length) throw new Error('At least one part must be replaced for a repair');
+      used.forEach(function (x) {
+        if (x.partSource === 'Standby') addStock(db, u, 'Issued', x.partReplaced, x.stockPartModel, -1, r.rmaNo);
+        if (x.faultyGoesTo === 'Service') addService(db, u, r, x.partReplaced, x.faultyPartSerial, x.faultDescription);
+        else addScrap(db, u, 'RMA', r.rmaNo, x.partReplaced, x.faultyPartSerial, x.faultDescription);
+      });
+      function join(k) { return used.map(function (x) { return x[k]; }).join(' | '); }
+      p.partReplaced = join('partReplaced'); p.partModelSerial = join('partModelSerial'); p.partSource = join('partSource');
+      p.faultyGoesTo = join('faultyGoesTo'); p.faultDescription = join('faultDescription'); p.faultyPartSerial = join('faultyPartSerial');
+      p.partsJson = JSON.stringify(parts);
       p.outStatus = 'Ready to dispatch';
-      if (p.partSource === 'Standby') {
-        addStock(db, u, 'Issued', p.partReplaced, str(f.stockPartModel) || p.partModelSerial, -1, r.rmaNo);
-      }
-      if (p.faultyGoesTo === 'Service') addService(db, u, r, p.partReplaced, p.faultyPartSerial, p.faultDescription);
-      else addScrap(db, u, 'RMA', r.rmaNo, p.partReplaced, p.faultyPartSerial, p.faultDescription);
     }
     p.status = S.OUT;
     patchRma(db, r.rmaNo, p);
@@ -918,7 +946,7 @@ var RMACore = (function () {
     }
   }
 
-  return { handle: handle, setup: setup, READ_ACTIONS: READ_ACTIONS, SCRAP_DISPOSAL_DAYS: SCRAP_DISPOSAL_DAYS, SCR: SCR, pendingAlert: pendingAlert, SCHEMA: SCHEMA, S: S, ACT: ACT, ROLES: ROLES,
+  return { handle: handle, setup: setup, partsNeeded: partsNeeded, PART_TYPES: PART_TYPES, NO_PART: NO_PART, READ_ACTIONS: READ_ACTIONS, SCRAP_DISPOSAL_DAYS: SCRAP_DISPOSAL_DAYS, SCR: SCR, pendingAlert: pendingAlert, SCHEMA: SCHEMA, S: S, ACT: ACT, ROLES: ROLES,
     NO_ISSUES: NO_ISSUES, PHOTO_MAX_BYTES: PHOTO_MAX_BYTES, PHOTO_MAX_COUNT: PHOTO_MAX_COUNT,
     allowedActions: allowedActions, unitNeedsApproval: unitNeedsApproval, UNIT_APPROVERS: UNIT_APPROVERS, hashPw: hashPw, DEFAULT_MASTERS: DEFAULT_MASTERS, PENDING_ALERT_DAYS: PENDING_ALERT_DAYS };
 })();

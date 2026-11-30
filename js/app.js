@@ -676,15 +676,22 @@
         F('Invoice / DC date', inp('x3', 'Entered by coordinator', { dis: true })) + '</div>' +
         '<div class="note warn">Select the replacement model and complete the case. The coordinator enters the new device serial no, Invoice/DC no and date, and the old device status (Return as-is or Scrap) at Product Dispatch.</div>';
     } else {
-      body += '<div class="form-grid">' +
-        F('Part replaced', sel('partReplaced', ['Board', 'SMPS', 'SFP'], r.partReplaced), { req: true }) +
-        F('Part source', sel('partSource', ['New', 'Standby'], r.partSource), { req: true }) +
-        F('Take from standby stock', sel('stockPartModel', stock.map(function (s) { return s.partModel; }), '', { ph: stock.length ? 'Select stock item' : 'No standby stock available' }), { wrap: 'stock', hint: 'Stock reduces by 1 automatically' }) +
-        F('Part model + serial', inp('partModelSerial', r.partModelSerial, { ph: 'e.g. Hi-Powered120W-52V-L · SN' }), { req: true }) +
-        F('Faulty part goes to', sel('faultyGoesTo', ['Service', 'Scrap'], r.faultyGoesTo), { req: true }) +
-        F('Faulty part model + serial / PCB no', inp('faultyPartSerial', r.faultyPartSerial), { req: true }) +
-        F('Fault description', ta('faultDescription', r.faultDescription, { ph: 'Carried to the Service Request or Scrap Register' }), { req: true, full: true }) +
-        '</div><div class="note info" id="goNote"></div>';
+      var need = RMACore.partsNeeded(r);
+      if (!need.length) need = [{ key: 'part', part: '', fixed: false, from: 'Part' }];
+      body += '<div class="note">Diagnosis: Motherboard <b>' + esc(r.mbStatus) + '</b> · SMPS <b>' + esc(r.smpsStatus) + '</b> · Other fault <b>' + esc(r.otherFault) + '</b>. ' +
+        'One entry per faulty part (' + need.length + ').</div>';
+      body += need.map(function (n, i) {
+        var partCtl = n.fixed ? F('Part replaced', inp('partReplaced', n.part, { ro: true }), { auto: true, req: true }) :
+          F('Part replaced', sel('partReplaced', RMACore.PART_TYPES.concat(n.key === 'other' ? [RMACore.NO_PART] : []), n.part), { req: true });
+        return '<div class="product-card" data-part="' + i + '"><h3>Part ' + (i + 1) + ' · ' + esc(n.from) + '</h3><div class="form-grid">' + partCtl +
+          F('Part source', sel('partSource', ['New', 'Standby'], ''), { req: true, wrap: 'pd' }) +
+          F('Take from standby stock', sel('stockPartModel', [], ''), { req: true, wrap: 'stock', hint: 'Stock reduces by 1 automatically' }) +
+          F('New part model + serial', inp('partModelSerial', '', { ph: 'e.g. Hi-Powered120W-52V-L · SN' }), { req: true, wrap: 'pd' }) +
+          F('Faulty part goes to', sel('faultyGoesTo', ['Service', 'Scrap'], ''), { req: true, wrap: 'pd' }) +
+          F('Faulty part model + serial / PCB no', inp('faultyPartSerial', ''), { req: true, wrap: 'pd' }) +
+          F('Fault description', ta('faultDescription', '', { ph: 'Carried to the Service Request or Scrap Register' }), { req: true, full: true, wrap: 'pd' }) +
+          '</div><div class="note info" data-go></div></div>';
+      }).join('');
     }
     modal({ title: 'Resolution · ' + r.rmaNo, wide: true, body: body, okText: 'Complete & close the case',
       leftText: '← Back to Diagnosis',
@@ -695,17 +702,29 @@
       },
       onOpen: function (b) {
         if (unit) return;
-        function upd() {
-          var f = readForm(b);
-          $('[data-wrap=stock]', b).hidden = f.partSource !== 'Standby';
-          $('#goNote', b).textContent = f.faultyGoesTo === 'Service' ? 'On save a Service Request is created for the coordinator with this fault description.' :
-            f.faultyGoesTo === 'Scrap' ? 'On save the faulty part is added to the Scrap Register with this fault description as the reason.' : 'Choose where the faulty part goes.';
-        }
-        $('[name=stockPartModel]', b).onchange = function () { if (this.value && !$('[name=partModelSerial]', b).value) $('[name=partModelSerial]', b).value = this.value; };
-        $$('select', b).forEach(function (x) { x.addEventListener('change', upd); }); upd();
+        $$('[data-part]', b).forEach(function (card) {
+          var stockSel = $('[name=stockPartModel]', card), lastType = null;
+          function upd() {
+            var f = readForm(card), none = f.partReplaced === RMACore.NO_PART;
+            $$('[data-wrap=pd]', card).forEach(function (w) { w.hidden = none; });
+            $('[data-wrap=stock]', card).hidden = none || f.partSource !== 'Standby';
+            if (f.partReplaced !== lastType) {           // standby stock list for this part type only
+              lastType = f.partReplaced;
+              var list = stock.filter(function (x) { return !f.partReplaced || x.partType === f.partReplaced; });
+              if (!list.length) list = stock;            // part type not recorded on the stock entry: show all
+              stockSel.innerHTML = opts(list.map(function (x) { return x.partModel; }), '', list.length ? 'Select stock item' : 'No ' + (f.partReplaced || '') + ' standby stock');
+            }
+            $('[data-go]', card).textContent = none ? 'No part replaced for this fault.' :
+              f.faultyGoesTo === 'Service' ? 'On save a Service Request is created for the coordinator with this fault description.' :
+              f.faultyGoesTo === 'Scrap' ? 'On save the faulty part is added to the Scrap Register with this fault description as the reason.' : 'Choose where the faulty part goes.';
+          }
+          stockSel.onchange = function () { var m = $('[name=partModelSerial]', card); if (this.value && !m.value) m.value = this.value; };
+          $$('select', card).forEach(function (x) { x.addEventListener('change', upd); }); upd();
+        });
       },
       onOk: async function (b, close) {
-        await API.call('res.save', { rmaNo: r.rmaNo, fields: readForm(b) });
+        var fields = unit ? readForm(b) : { parts: $$('[data-part]', b).map(function (c) { return readForm(c); }) };
+        await API.call('res.save', { rmaNo: r.rmaNo, fields: fields });
         toast(r.rmaNo + ' completed → RMA Out', 'ok'); close(); refreshCounts(); VIEWS.resolution($('#view'));
       } });
   }
@@ -1079,7 +1098,10 @@
         (r.checkedBy ? '<h2 style="margin-top:16px">Diagnosis</h2>' + kv([['Checked', fmtDate(r.checkedDate)], ['By', nameOf(r.checkedBy)], ['Full Device Burnt', r.fullDeviceBurnt], ['Motherboard', r.mbStatus],
           ['SMPS', r.smpsStatus], ['Other fault', r.otherFault], ['Spare available', r.spareAvailable], ['Action', r.action], ['Scrap reason', r.scrapReason],
           ['Unit approved by', r.unitApprovedBy ? r.unitApprovedBy + ' – ' + r.unitApproverName : ''], ['Approval remarks', r.unitRemarks]]) : '') +
-        (r.resolvedBy ? '<h2 style="margin-top:16px">Resolution</h2>' + kv([['By', nameOf(r.resolvedBy)], ['Part replaced', r.partReplaced], ['Part model + serial', r.partModelSerial], ['Part source', r.partSource],
+        (r.resolvedBy && r.partsJson ? '<h2 style="margin-top:16px">Resolution</h2>' + kv([['By', nameOf(r.resolvedBy)], ['At', fmtDate(r.resolvedAt)]]) +
+          table([{ label: 'For', key: 'from' }, { label: 'Part replaced', key: 'partReplaced' }, { label: 'Source', key: 'partSource' }, { label: 'New part', key: 'partModelSerial' },
+            { label: 'Faulty part', key: 'faultyPartSerial' }, { label: 'Goes to', key: 'faultyGoesTo' }, { label: 'Fault description', key: 'faultDescription' }], JSON.parse(r.partsJson)) : '') +
+        (r.resolvedBy && !r.partsJson ? '<h2 style="margin-top:16px">Resolution</h2>' + kv([['By', nameOf(r.resolvedBy)], ['Part replaced', r.partReplaced], ['Part model + serial', r.partModelSerial], ['Part source', r.partSource],
           ['Faulty part goes to', r.faultyGoesTo], ['Fault description', r.faultDescription], ['Faulty part', r.faultyPartSerial], ['Unit model', r.unitModel]]) : '') +
         (r.outRequestedBy ? '<h2 style="margin-top:16px">Outward & dispatch</h2>' + kv([['Outward by', nameOf(r.outRequestedBy)], ['Out status', r.outStatus], ['Approved by', nameOf(r.outApprovedBy)], ['Reject reason', r.outReason],
           ['Return date', fmtDate(r.returnDate)], ['Return to', r.returnTo], ['DC no', r.dcNo], ['New device serial', r.unitSerial], ['Invoice / DC', (r.unitDocType ? r.unitDocType + ' ' : '') + (r.unitInvoice || '')], ['Invoice / DC date', fmtDate(r.unitDate)],
