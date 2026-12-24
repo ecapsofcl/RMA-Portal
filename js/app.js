@@ -392,7 +392,9 @@
 
   function productCard(i, p) {
     p = p || {};
-    var cat = sel('category', M('Category'), p.category), mdl = sel('model', p.category ? models(p.category) : [], p.model, { ph: p.category ? 'Select model' : 'Select Category first', dis: !p.category });
+    var cat = sel('category', M('Category'), p.category);
+    var mdl = p.category && !models(p.category).length ? inp('model', p.model, { ph: 'Type the model no' }) :
+      sel('model', p.category ? models(p.category) : [], p.model, { ph: p.category ? 'Select model' : 'Select Category first', dis: !p.category });
     return '<div class="product-card" data-product>' +
       '<h3>Product ' + (i + 1) + '</h3><div class="form-grid">' +
       F('RMA No', inp('rmaNo', 'Created on save', { ro: true }), { auto: true }) +
@@ -436,8 +438,15 @@
     sn.addEventListener('blur', checkSerial);
     if (sn.value.trim()) checkSerial();
     cat.onchange = function () {
-      mdl.innerHTML = opts(models(cat.value), '', cat.value ? 'Select model' : 'Select Category first');
-      mdl.disabled = !cat.value;
+      var list = models(cat.value), free = cat.value && !list.length, el;
+      if (free) {   // no model list for this category: type the model
+        el = document.createElement('input'); el.type = 'text'; el.placeholder = 'Type the model no';
+      } else {
+        el = document.createElement('select');
+        el.innerHTML = opts(list, '', cat.value ? 'Select model' : 'Select Category first');
+        el.disabled = !cat.value;
+      }
+      el.name = 'model'; el.id = mdl.id; mdl.replaceWith(el); mdl = el;
     };
     function accState() {
       var on = acc.value === 'Yes', w = $('[data-wrap=acc]', card);
@@ -570,6 +579,13 @@
     return d.warranty === 'Under warranty' ? 'Under warranty + spare available: repair with a part from stock → Resolution.' : 'Out of warranty + spare available: chargeable repair, if the customer agrees → Resolution.';
   }
   function diagForm(r, listEl) {
+    var spares = RMACore.issueCategory(r.category);
+    function issueSection() {
+      return field('Issues found (' + r.category + ')', chips('issues', M('Issue:' + r.category), r.issues), { req: true, full: true }) +
+        (spares.length === 1 ? F('Spare available', inp('spareAvailable', spares[0], { ro: true }), { auto: true, hint: 'Always No for ' + r.category }) :
+          F('Spare available', sel('spareAvailable', spares, r.spareAvailable), { req: true })) +
+        F('Action', inp('actionShow', '', { ro: true }), { auto: true });
+    }
     var body = '<div class="note info"><b>' + esc(r.rmaNo) + '</b> · ' + esc(r.category) + ' · ' + esc(r.model) + ' · ' + esc(r.serial) + ' · <b>' + esc(r.warranty) + '</b> (from Inward)<br>Complaint: ' + esc(r.complaint) + '</div>' +
       '<h3 class="sec">1 · Physical examination <span class="hint">(before diagnosis)</span></h3><div class="form-grid">' +
       field('Check points – tick “No issues”, or every issue found', chips('physicalCheck', [RMACore.NO_ISSUES].concat(M('PhysicalCheck')), r.physicalCheck), { req: true, full: true, wrap: 'pc' }) +
@@ -580,6 +596,7 @@
       '<div class="form-grid">' +
       F('Checked date', inp('checkedDate', r.checkedDate || today(), { type: 'date', max: today() }), { req: true }) +
       F('Checked by', inp('cb', BOOT.user.name, { ro: true }), { auto: true }) +
+      (spares ? issueSection() :
       F('Full Device Burnt', sel('fullDeviceBurnt', ['No', 'Yes'], r.fullDeviceBurnt), { req: true }) +
       F('Motherboard status', sel('mbStatus', ['Working', 'Issue'], r.mbStatus), { req: true, wrap: 'fault' }) +
       F('SMPS status', sel('smpsStatus', ['Working', 'Issue'], r.smpsStatus), { req: true, wrap: 'fault' }) +
@@ -589,7 +606,7 @@
       F('Scrap reason', sel('scrapReason', M('ScrapReason'), r.scrapReason), { req: true, full: true, wrap: 'scrap', hint: 'Copied automatically to the Scrap Register' }) +
       F('Unit replacement approved by', sel('unitApprovedBy', RMACore.UNIT_APPROVERS, r.unitApprovedBy), { req: true, wrap: 'unit' }) +
       F('Approver name', inp('unitApproverName', r.unitApproverName, { ph: 'Name of the person who approved' }), { req: true, wrap: 'unit' }) +
-      F('Approval remarks', ta('unitRemarks', r.unitRemarks, { ph: 'Why this special unit replacement is approved' }), { req: true, full: true, wrap: 'unit' }) +
+      F('Approval remarks', ta('unitRemarks', r.unitRemarks, { ph: 'Why this special unit replacement is approved' }), { req: true, full: true, wrap: 'unit' })) +
       '</div><div class="note warn" id="ruleNote"></div>';
     var kept = String(r.physicalPhotos || '').split('\n').filter(Boolean), added = [];
     modal({ title: 'Diagnosis · ' + r.rmaNo, wide: true, body: body, okText: 'Save diagnosis',
@@ -625,7 +642,15 @@
           drawPhotos();
         };
         function upd() {
-          var d = readForm(b); d.warranty = r.warranty;
+          var d = readForm(b); d.warranty = r.warranty; d.category = r.category;
+          if (spares) {
+            var a = RMACore.allowedActions(d)[0] || '';
+            $('[name=actionShow]', b).value = a || 'Choose Spare available';
+            $('#ruleNote', b).textContent = r.category + ': tick every issue found. ' +
+              (spares.length === 1 ? 'Spare is never available – the case goes to Resolution as a Unit replacement.' :
+                'Spare available Yes → Repair, No → Unit replacement. Both go to Resolution.');
+            return;
+          }
           var burnt = d.fullDeviceBurnt === 'Yes';
           $$('[data-wrap=fault]', b).forEach(function (w) { w.hidden = burnt || !d.fullDeviceBurnt; });
           var issue = d.mbStatus === 'Issue' || d.smpsStatus === 'Issue' || (d.otherFault && d.otherFault !== 'None');
@@ -660,7 +685,7 @@
     el.innerHTML = '<div class="card"><h2>Cases to resolve</h2>' + table([
       { label: 'RMA No', render: function (r) { return rmaLink(r.rmaNo); } }, { label: 'Age', render: function (r) { return age(r.ageDays); } },
       { label: 'Action', key: 'action' }, { label: 'Model', key: 'model' }, { label: 'Serial no', key: 'serial' },
-      { label: 'Diagnosis', render: function (r) { return 'MB ' + esc(r.mbStatus) + ' · SMPS ' + esc(r.smpsStatus) + ' · ' + esc(r.otherFault); } },
+      { label: 'Diagnosis', render: function (r) { return r.issues ? esc(r.issues) : 'MB ' + esc(r.mbStatus) + ' · SMPS ' + esc(r.smpsStatus) + ' · ' + esc(r.otherFault); } },
       { label: '', render: function (r) { return '<button type="button" class="btn sm" data-ed="' + esc(r.rmaNo) + '">Edit</button>'; } }
     ], list, { empty: 'No case waiting for resolution.' }) + '</div>';
     $$('[data-ed]', el).forEach(function (b) { b.onclick = function () { resForm(list.filter(function (r) { return r.rmaNo === b.dataset.ed; })[0]); }; });
@@ -671,17 +696,19 @@
     var body = '<div class="note info"><b>' + esc(r.rmaNo) + '</b> · ' + esc(r.model) + ' · ' + esc(r.serial) + '<br>Action: <b>' + esc(r.action) + '</b>' +
       (unit && r.unitApprovedBy ? '<br>Special approval: <b>' + esc(r.unitApprovedBy) + ' – ' + esc(r.unitApproverName) + '</b> · ' + esc(r.unitRemarks) : '') + '</div>';
     if (unit) {
-      body += '<div class="form-grid">' + F('Unit replacement model', sel('unitModel', models(r.category).length ? models(r.category) : allModels(), r.unitModel || r.model), { req: true }) +
+      body += '<div class="form-grid">' + F('Unit replacement model', models(r.category).length ? sel('unitModel', models(r.category), r.unitModel || r.model) : inp('unitModel', r.unitModel || r.model, { ph: 'Type the model no' }), { req: true }) +
         F('New device serial no', inp('x1', 'Entered by coordinator', { dis: true })) + F('Invoice / DC no', inp('x2', 'Entered by coordinator', { dis: true })) +
         F('Invoice / DC date', inp('x3', 'Entered by coordinator', { dis: true })) + '</div>' +
         '<div class="note warn">Select the replacement model and complete the case. The coordinator enters the new device serial no, Invoice/DC no and date, and the old device status (Return as-is or Scrap) at Product Dispatch.</div>';
     } else {
       var need = RMACore.partsNeeded(r);
       if (!need.length) need = [{ key: 'part', part: '', fixed: false, from: 'Part' }];
-      body += '<div class="note">Diagnosis: Motherboard <b>' + esc(r.mbStatus) + '</b> · SMPS <b>' + esc(r.smpsStatus) + '</b> · Other fault <b>' + esc(r.otherFault) + '</b>. ' +
+      body += '<div class="note">Diagnosis: ' + (r.issues ? 'Issues <b>' + esc(r.issues) + '</b>. ' :
+        'Motherboard <b>' + esc(r.mbStatus) + '</b> · SMPS <b>' + esc(r.smpsStatus) + '</b> · Other fault <b>' + esc(r.otherFault) + '</b>. ') +
         'One entry per faulty part (' + need.length + ').</div>';
       body += need.map(function (n, i) {
         var partCtl = n.fixed ? F('Part replaced', inp('partReplaced', n.part, { ro: true }), { auto: true, req: true }) :
+          n.free ? F('Part replaced', inp('partReplaced', n.part, { ph: 'Type the part, e.g. Fuse' }), { req: true, hint: 'Suggested from the issue – change it if needed' }) :
           F('Part replaced', sel('partReplaced', RMACore.PART_TYPES.concat(n.key === 'other' ? [RMACore.NO_PART] : []), n.part), { req: true });
         return '<div class="product-card" data-part="' + i + '"><h3>Part ' + (i + 1) + ' · ' + esc(n.from) + '</h3><div class="form-grid">' + partCtl +
           F('Part source', sel('partSource', ['New', 'Standby'], ''), { req: true, wrap: 'pd' }) +
@@ -1095,7 +1122,7 @@
           ['Category', r.category], ['Model', r.model], ['Serial no', r.serial], ['Warranty', r.warranty], ['Accessories', r.accReceived === 'Yes' ? r.accessories : 'None'], ['Complaint', r.complaint], ['Coordinator', nameOf(r.createdBy)]]) +
         (r.rmaInBy ? '<h2 style="margin-top:16px">RMA In</h2>' + kv([['By', nameOf(r.rmaInBy)], ['At', fmtDate(r.rmaInAt)], ['Reject reason', r.rmaInReason]]) : '') +
         (r.physicalCheck ? '<h2 style="margin-top:16px">Physical examination</h2>' + kv([['Check points', r.physicalCheck], ['Remarks', r.physicalRemarks]]) + photoLinks(r.physicalPhotos) : '') +
-        (r.checkedBy ? '<h2 style="margin-top:16px">Diagnosis</h2>' + kv([['Checked', fmtDate(r.checkedDate)], ['By', nameOf(r.checkedBy)], ['Full Device Burnt', r.fullDeviceBurnt], ['Motherboard', r.mbStatus],
+        (r.checkedBy ? '<h2 style="margin-top:16px">Diagnosis</h2>' + kv([['Checked', fmtDate(r.checkedDate)], ['By', nameOf(r.checkedBy)], ['Issues', r.issues], ['Full Device Burnt', r.fullDeviceBurnt], ['Motherboard', r.mbStatus],
           ['SMPS', r.smpsStatus], ['Other fault', r.otherFault], ['Spare available', r.spareAvailable], ['Action', r.action], ['Scrap reason', r.scrapReason],
           ['Unit approved by', r.unitApprovedBy ? r.unitApprovedBy + ' – ' + r.unitApproverName : ''], ['Approval remarks', r.unitRemarks]]) : '') +
         (r.resolvedBy && r.partsJson ? '<h2 style="margin-top:16px">Resolution</h2>' + kv([['By', nameOf(r.resolvedBy)], ['At', fmtDate(r.resolvedAt)]]) +

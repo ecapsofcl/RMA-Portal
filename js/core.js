@@ -22,7 +22,7 @@ var RMACore = (function () {
       'docType', 'docNo', 'category', 'model', 'serial', 'warranty', 'complaint', 'accReceived', 'accessories',
       'rmaInBy', 'rmaInAt', 'rmaInReason',
       'checkedDate', 'checkedBy', 'fullDeviceBurnt', 'mbStatus', 'smpsStatus', 'otherFault', 'spareAvailable', 'action', 'scrapReason',
-      'partReplaced', 'partModelSerial', 'partSource', 'faultyGoesTo', 'faultDescription', 'faultyPartSerial', 'partsJson',
+      'partReplaced', 'partModelSerial', 'partSource', 'faultyGoesTo', 'faultDescription', 'faultyPartSerial', 'partsJson', 'issues',
       'unitModel', 'unitSerial', 'unitInvoice', 'unitDate', 'resolvedBy', 'resolvedAt',
       'outStatus', 'outRequestedBy', 'outRequestedAt', 'outApprovedBy', 'outApprovedAt', 'outReason',
       'returnDate', 'returnTo', 'dcNo', 'dispatchedBy', 'dispatchedAt',
@@ -63,18 +63,26 @@ var RMACore = (function () {
     UNIT: 'Unit replacement',
     WAIT_SPARE: 'Wait for spare (New)',
     WAIT_SERVICE: 'Wait for part return from service',
-    REPAIR_CHARGE: 'Repair – chargeable'
+    REPAIR_CHARGE: 'Repair – chargeable',
+    REPAIR: 'Repair'
   };
 
   var PENDING_ALERT_DAYS = 6;
 
   var DEFAULT_MASTERS = {
-    Category: ['POE', 'SFP', 'MC', 'AP', 'PDU'],
+    Category: ['POE', 'SFP', 'MC', 'AP', 'PDU', 'Patch Panel', 'Wire Tracker & LAN Tester', 'Punch Down Tool'],
     'Model:POE': ['NFPOE-0604F-02F', 'NFPOE-0604G-02G', 'NFPOE-1008F-02G', 'NFPOE-1208G-02G02S', 'NFPOE-1816G-02S-WM', 'NFPOE-2824G-4COMBO-M', 'NFPOE-1008G-02S', 'NFPOE-1008G-02G', 'NFPOE-1008G-02G02S', 'NF-POE-2824G-02G02S-WM', 'NFPOE-2016G-02G02S-WM'],
     'Model:SFP': ['NF-SFP-LX-3.3V', 'NF-SFP-LX-3.3V-HP', 'NF-DAC-10G-3M', 'NF-DAC-10G-3M-HP', 'NF-SFP-MM-SX-1GB', 'NF-SFP-10GB-LR', 'NF-SFP-MM-10GB-SR', 'NF-1310 LC-SFP', 'NF-1550 LC-SFP', 'NF-CU-1GB-MSA-RJ45 TX', 'NF-CU-10GB-MSA-RJ45 TX'],
     'Model:MC': ['NF-MC-FE-SM-EXT', 'NF-MC-GE-SM-EXT', 'NF-MC-FE-MM-EXT', 'NF-MC-GE-MM-EXT', 'NF-MC-GE-SFP-EXT', 'NF-MC-FE-MM-ST-EXT', 'NF-MC-GE-SM-40-EXT', 'NF-MC-GE-SM-60-EXT', 'NF-MC-FE-SM-40-EXT', 'NF-MC-FE-SM-60-EXT', 'NF-MC-14CHASSIS', 'NF-MC-FE-1550SC', 'NF-MC-FE-1310SC', 'NF-MC-GE-1550SC', 'NF-MC-GE-1310SC'],
     'Model:AP': ['NF-APWAC2100-V2'],
     'Model:PDU': ['NF-PS-3S-5A', 'NF-PS-6S-5A', 'NF-PS-6S-5/15A-MCB', 'NF-PS-10S-5A', 'NF-PS-10S-5-15A-MCB', 'NF-PS-12S-5A', 'NF-PS-12S-5-15A-MCB'],
+    // Issues to tick in Diagnosis for categories that do not use the switch check (Full Device Burnt / Motherboard / SMPS).
+    'Issue:MC': ['Power adaptor issue', 'Power pin issue', 'Not powering ON', 'Data not transferring', 'SFP port issue', 'LAN port issue', 'TX not working', 'RX not working', 'Hanging issue'],
+    'Issue:SFP': ['Hanging', 'Not working', 'Latency issue'],
+    'Issue:PDU': ['Fuse burnt', 'Resistor issue', 'Power switch issue', '3 pin broken', 'Cable burnt', 'Socket issue', 'MCB issue'],
+    'Issue:Patch Panel': ['Port pin issue'],
+    'Issue:Wire Tracker & LAN Tester': ['Continuous tracking sound', 'LAN testing issue'],
+    'Issue:Punch Down Tool': ['Broken'],
     Branch: ['CBE', 'BLR', 'HYD', 'Cochin', 'Chennai'],
     ReceivedFrom: ['Branch via stores', 'Customer direct', 'Sales team', 'Courier'],
     DocType: ['DC', 'Invoice'],
@@ -287,7 +295,13 @@ var RMACore = (function () {
   /* ---------------- diagnosis rules ---------------- */
   // Unit replacement is a special case only: it needs Sales Person / RMA Head / Director approval with remarks.
   var UNIT_APPROVERS = ['Sales Person', 'RMA Head', 'Director'];
+  // Spare-available answers allowed per category. Categories listed here use the simple Issues check;
+  // the others (POE switches, AP) keep Full Device Burnt / Motherboard / SMPS / Other fault.
+  var ISSUE_SPARE = { 'MC': ['Yes', 'No'], 'PDU': ['Yes', 'No'], 'Patch Panel': ['Yes', 'No'],
+    'SFP': ['No'], 'Wire Tracker & LAN Tester': ['No'], 'Punch Down Tool': ['No'] };
+  function issueCategory(cat) { return ISSUE_SPARE.hasOwnProperty(str(cat)) ? ISSUE_SPARE[str(cat)] : null; }
   function allowedActions(d) {
+    if (issueCategory(d.category)) return d.spareAvailable === 'Yes' ? [ACT.REPAIR] : d.spareAvailable === 'No' ? [ACT.UNIT] : [];
     if (d.fullDeviceBurnt === 'Yes') return d.warranty === 'Under warranty' ? [ACT.RETURN, ACT.SCRAP, ACT.UNIT] : [ACT.RETURN, ACT.SCRAP];
     var anyIssue = d.mbStatus === 'Issue' || d.smpsStatus === 'Issue' || (d.otherFault && d.otherFault !== 'None');
     if (!anyIssue) return [ACT.RETURN];
@@ -296,7 +310,7 @@ var RMACore = (function () {
     return [ACT.RETURN, ACT.SCRAP];
   }
   // Normal unit replacement = under warranty with no spare. Anything else (Full Device Burnt, out of warranty) is a special case.
-  function unitNeedsApproval(d) { return d.fullDeviceBurnt === 'Yes' || d.warranty !== 'Under warranty'; }
+  function unitNeedsApproval(d) { return !issueCategory(d.category) && (d.fullDeviceBurnt === 'Yes' || d.warranty !== 'Under warranty'); }
 
   /* ---------------- actions ---------------- */
   var A = {};
@@ -501,9 +515,16 @@ var RMACore = (function () {
   A['diag.save'] = { roles: ['engineer'], run: function (db, u, d) {
     var r = getRma(db, d.rmaNo); mustStatus(r, [S.DIAG, S.WAIT_SPARE, S.WAIT_SERVICE]);
     var f = d.fields || {};
-    var x = { fullDeviceBurnt: oneOf(str(f.fullDeviceBurnt), ['Yes', 'No'], 'Full Device Burnt'), warranty: r.warranty };
     req(f.checkedDate, 'Checked date');
     var phys = physicalExam(f);
+    var spares = issueCategory(r.category), x;
+    if (spares) {
+      var issues = str(f.issues).split(',').map(function (i) { return i.trim(); }).filter(Boolean);
+      if (!issues.length) throw new Error('Tick the issues found');
+      x = { category: r.category, warranty: r.warranty, fullDeviceBurnt: '', mbStatus: '', smpsStatus: '', otherFault: '', issues: issues.join(', '),
+        spareAvailable: spares.length === 1 ? spares[0] : oneOf(str(f.spareAvailable), spares, 'Spare available') };
+    } else {
+    x = { fullDeviceBurnt: oneOf(str(f.fullDeviceBurnt), ['Yes', 'No'], 'Full Device Burnt'), warranty: r.warranty, issues: '' };
     if (x.fullDeviceBurnt === 'No') {
       x.mbStatus = oneOf(str(f.mbStatus), ['Working', 'Issue'], 'Motherboard status');
       x.smpsStatus = oneOf(str(f.smpsStatus), ['Working', 'Issue'], 'SMPS status');
@@ -511,10 +532,11 @@ var RMACore = (function () {
       var anyIssue = x.mbStatus === 'Issue' || x.smpsStatus === 'Issue' || x.otherFault !== 'None';
       x.spareAvailable = anyIssue ? oneOf(str(f.spareAvailable), ['Yes', 'No'], 'Spare available') : '';
     } else { x.mbStatus = ''; x.smpsStatus = ''; x.otherFault = ''; x.spareAvailable = ''; }
+    }
     var allowed = allowedActions(x);
-    var action = oneOf(str(f.action), allowed, 'Action');
+    var action = spares ? allowed[0] : oneOf(str(f.action), allowed, 'Action');
     var patch = { checkedDate: str(f.checkedDate), checkedBy: u.username, fullDeviceBurnt: x.fullDeviceBurnt, mbStatus: x.mbStatus,
-      smpsStatus: x.smpsStatus, otherFault: x.otherFault, spareAvailable: x.spareAvailable, action: action, scrapReason: '',
+      smpsStatus: x.smpsStatus, otherFault: x.otherFault, issues: x.issues, spareAvailable: x.spareAvailable, action: action, scrapReason: '',
       unitApprovedBy: '', unitApproverName: '', unitRemarks: '',
       physicalCheck: phys.checks.join(', '), physicalRemarks: phys.remarks };
     if (action === ACT.UNIT && unitNeedsApproval(x)) {
@@ -547,7 +569,16 @@ var RMACore = (function () {
 
   // One replacement entry per faulty part found in Diagnosis: Motherboard issue -> Board, SMPS issue -> SMPS, Other fault -> chosen part.
   var PART_TYPES = ['Board', 'SMPS', 'SFP', 'Other'], NO_PART = 'No part needed';
+  function suggestPart(issue) {
+    var t = str(issue).replace(/\b(issue|burnt|broken|not working)\b/ig, '').replace(/\s+/g, ' ').trim();
+    return t ? t.charAt(0).toUpperCase() + t.slice(1) : '';
+  }
   function partsNeeded(r) {
+    if (r.issues) {   // simple-issue categories: one entry per ticked issue, part typed by the engineer
+      return str(r.issues).split(',').map(function (i) { return i.trim(); }).filter(Boolean).map(function (i, n) {
+        return { key: 'i' + n, part: suggestPart(i), fixed: false, free: true, from: i };
+      });
+    }
     var out = [];
     if (r.mbStatus === 'Issue') out.push({ key: 'mb', part: 'Board', fixed: true, from: 'Motherboard issue' });
     if (r.smpsStatus === 'Issue') out.push({ key: 'smps', part: 'SMPS', fixed: true, from: 'SMPS issue' });
@@ -568,7 +599,8 @@ var RMACore = (function () {
       if (!need.length) need = [{ key: 'part', part: '', fixed: false, from: 'Part' }];
       var parts = need.map(function (n, i) {
         var g = given[i] || {}, label = n.from + ': ';
-        var part = n.fixed ? n.part : oneOf(str(g.partReplaced), PART_TYPES.concat(n.key === 'other' ? [NO_PART] : []), label + 'Part replaced');
+        var part = n.fixed ? n.part : n.free ? req(g.partReplaced, label + 'Part replaced') :
+          oneOf(str(g.partReplaced), PART_TYPES.concat(n.key === 'other' ? [NO_PART] : []), label + 'Part replaced');
         if (part === NO_PART) return { from: n.from, partReplaced: NO_PART };
         var x = { from: n.from, partReplaced: part,
           partSource: oneOf(str(g.partSource), ['New', 'Standby'], label + 'Part source'),
@@ -915,6 +947,10 @@ var RMACore = (function () {
     // Adds every default list that is not in the Masters tab yet (safe to run again after an update).
     var have = {};
     db.all('Masters').forEach(function (m) { have[m.parent ? m.type + ':' + m.parent : m.type] = true; });
+    // New categories are added to an existing Category list (other lists are only added when missing completely).
+    var cats = {};
+    db.all('Masters').forEach(function (m) { if (m.type === 'Category') cats[m.value] = true; });
+    if (have.Category) DEFAULT_MASTERS.Category.forEach(function (v) { if (!cats[v]) db.insert('Masters', { type: 'Category', value: v, parent: '' }); });
     Object.keys(DEFAULT_MASTERS).forEach(function (k) {
       if (have[k]) return;
       var parts = k.split(':');
@@ -946,7 +982,7 @@ var RMACore = (function () {
     }
   }
 
-  return { handle: handle, setup: setup, partsNeeded: partsNeeded, PART_TYPES: PART_TYPES, NO_PART: NO_PART, READ_ACTIONS: READ_ACTIONS, SCRAP_DISPOSAL_DAYS: SCRAP_DISPOSAL_DAYS, SCR: SCR, pendingAlert: pendingAlert, SCHEMA: SCHEMA, S: S, ACT: ACT, ROLES: ROLES,
+  return { handle: handle, setup: setup, issueCategory: issueCategory, ISSUE_SPARE: ISSUE_SPARE, partsNeeded: partsNeeded, PART_TYPES: PART_TYPES, NO_PART: NO_PART, READ_ACTIONS: READ_ACTIONS, SCRAP_DISPOSAL_DAYS: SCRAP_DISPOSAL_DAYS, SCR: SCR, pendingAlert: pendingAlert, SCHEMA: SCHEMA, S: S, ACT: ACT, ROLES: ROLES,
     NO_ISSUES: NO_ISSUES, PHOTO_MAX_BYTES: PHOTO_MAX_BYTES, PHOTO_MAX_COUNT: PHOTO_MAX_COUNT,
     allowedActions: allowedActions, unitNeedsApproval: unitNeedsApproval, UNIT_APPROVERS: UNIT_APPROVERS, hashPw: hashPw, DEFAULT_MASTERS: DEFAULT_MASTERS, PENDING_ALERT_DAYS: PENDING_ALERT_DAYS };
 })();
