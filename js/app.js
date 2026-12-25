@@ -35,6 +35,12 @@
   function age(n) { return '<span class="' + (Number(n) > RMACore.PENDING_ALERT_DAYS ? 'age-hot' : '') + '">' + esc(n) + ' d</span>'; }
   function rmaLink(no) { return no ? '<button type="button" class="link" data-view-rma="' + esc(no) + '">' + esc(no) + '</button>' : ''; }
   function M(type) { return (BOOT.masters && BOOT.masters[type]) || RMACore.DEFAULT_MASTERS[type] || []; }
+  // Issue list for a category, from the Masters tab (type Issue, parent = category) or the built-in list; capitals ignored.
+  function issueList(cat) {
+    var want = 'issue:' + String(cat || '').toLowerCase(), pools = [BOOT.masters || {}, RMACore.DEFAULT_MASTERS];
+    for (var i = 0; i < pools.length; i++) for (var k in pools[i]) if (k.toLowerCase() === want && pools[i][k].length) return pools[i][k];
+    return [];
+  }
   function models(cat) { return M('Model:' + cat); }
   function allModels() {
     var out = [];
@@ -581,7 +587,7 @@
   function diagForm(r, listEl) {
     var spares = RMACore.issueCategory(r.category);
     function issueSection() {
-      return field('Issues found (' + r.category + ')', chips('issues', M('Issue:' + r.category), r.issues), { req: true, full: true }) +
+      return field('Issues found (' + r.category + ')', chips('issues', issueList(r.category), r.issues), { req: true, full: true }) +
         (spares.length === 1 ? F('Spare available', inp('spareAvailable', spares[0], { ro: true }), { auto: true, hint: 'Always No for ' + r.category }) :
           F('Spare available', sel('spareAvailable', spares, r.spareAvailable), { req: true })) +
         F('Action', inp('actionShow', '', { ro: true }), { auto: true });

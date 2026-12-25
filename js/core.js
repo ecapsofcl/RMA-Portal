@@ -70,7 +70,7 @@ var RMACore = (function () {
   var PENDING_ALERT_DAYS = 6;
 
   var DEFAULT_MASTERS = {
-    Category: ['POE', 'SFP', 'MC', 'AP', 'PDU', 'Patch Panel', 'Wire Tracker & LAN Tester', 'Punch Down Tool'],
+    Category: ['POE', 'SFP', 'MC', 'AP', 'PDU', 'PATCH PANEL', 'TOOLS', 'TESTERS'],
     'Model:POE': ['NFPOE-0604F-02F', 'NFPOE-0604G-02G', 'NFPOE-1008F-02G', 'NFPOE-1208G-02G02S', 'NFPOE-1816G-02S-WM', 'NFPOE-2824G-4COMBO-M', 'NFPOE-1008G-02S', 'NFPOE-1008G-02G', 'NFPOE-1008G-02G02S', 'NF-POE-2824G-02G02S-WM', 'NFPOE-2016G-02G02S-WM'],
     'Model:SFP': ['NF-SFP-LX-3.3V', 'NF-SFP-LX-3.3V-HP', 'NF-DAC-10G-3M', 'NF-DAC-10G-3M-HP', 'NF-SFP-MM-SX-1GB', 'NF-SFP-10GB-LR', 'NF-SFP-MM-10GB-SR', 'NF-1310 LC-SFP', 'NF-1550 LC-SFP', 'NF-CU-1GB-MSA-RJ45 TX', 'NF-CU-10GB-MSA-RJ45 TX'],
     'Model:MC': ['NF-MC-FE-SM-EXT', 'NF-MC-GE-SM-EXT', 'NF-MC-FE-MM-EXT', 'NF-MC-GE-MM-EXT', 'NF-MC-GE-SFP-EXT', 'NF-MC-FE-MM-ST-EXT', 'NF-MC-GE-SM-40-EXT', 'NF-MC-GE-SM-60-EXT', 'NF-MC-FE-SM-40-EXT', 'NF-MC-FE-SM-60-EXT', 'NF-MC-14CHASSIS', 'NF-MC-FE-1550SC', 'NF-MC-FE-1310SC', 'NF-MC-GE-1550SC', 'NF-MC-GE-1310SC'],
@@ -80,9 +80,9 @@ var RMACore = (function () {
     'Issue:MC': ['Power adaptor issue', 'Power pin issue', 'Not powering ON', 'Data not transferring', 'SFP port issue', 'LAN port issue', 'TX not working', 'RX not working', 'Hanging issue'],
     'Issue:SFP': ['Hanging', 'Not working', 'Latency issue'],
     'Issue:PDU': ['Fuse burnt', 'Resistor issue', 'Power switch issue', '3 pin broken', 'Cable burnt', 'Socket issue', 'MCB issue'],
-    'Issue:Patch Panel': ['Port pin issue'],
-    'Issue:Wire Tracker & LAN Tester': ['Continuous tracking sound', 'LAN testing issue'],
-    'Issue:Punch Down Tool': ['Broken'],
+    'Issue:PATCH PANEL': ['Port pin issue'],
+    'Issue:TESTERS': ['Continuous tracking sound', 'LAN testing issue'],   // Wire Tracker & LAN Tester
+    'Issue:TOOLS': ['Broken'],                                            // Punch Down Tool
     Branch: ['CBE', 'BLR', 'HYD', 'Cochin', 'Chennai'],
     ReceivedFrom: ['Branch via stores', 'Customer direct', 'Sales team', 'Courier'],
     DocType: ['DC', 'Invoice'],
@@ -297,9 +297,10 @@ var RMACore = (function () {
   var UNIT_APPROVERS = ['Sales Person', 'RMA Head', 'Director'];
   // Spare-available answers allowed per category. Categories listed here use the simple Issues check;
   // the others (POE switches, AP) keep Full Device Burnt / Motherboard / SMPS / Other fault.
-  var ISSUE_SPARE = { 'MC': ['Yes', 'No'], 'PDU': ['Yes', 'No'], 'Patch Panel': ['Yes', 'No'],
-    'SFP': ['No'], 'Wire Tracker & LAN Tester': ['No'], 'Punch Down Tool': ['No'] };
-  function issueCategory(cat) { return ISSUE_SPARE.hasOwnProperty(str(cat)) ? ISSUE_SPARE[str(cat)] : null; }
+  // Keys are the Category names in the Masters tab (matched without regard to capitals).
+  var ISSUE_SPARE = { 'MC': ['Yes', 'No'], 'PDU': ['Yes', 'No'], 'PATCH PANEL': ['Yes', 'No'],
+    'SFP': ['No'], 'TESTERS': ['No'], 'TOOLS': ['No'] };
+  function issueCategory(cat) { var k = str(cat).toUpperCase(); return ISSUE_SPARE.hasOwnProperty(k) ? ISSUE_SPARE[k] : null; }
   function allowedActions(d) {
     if (issueCategory(d.category)) return d.spareAvailable === 'Yes' ? [ACT.REPAIR] : d.spareAvailable === 'No' ? [ACT.UNIT] : [];
     if (d.fullDeviceBurnt === 'Yes') return d.warranty === 'Under warranty' ? [ACT.RETURN, ACT.SCRAP, ACT.UNIT] : [ACT.RETURN, ACT.SCRAP];
