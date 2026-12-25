@@ -22,7 +22,7 @@ var RMACore = (function () {
       'docType', 'docNo', 'category', 'model', 'serial', 'warranty', 'complaint', 'accReceived', 'accessories',
       'rmaInBy', 'rmaInAt', 'rmaInReason',
       'checkedDate', 'checkedBy', 'fullDeviceBurnt', 'mbStatus', 'smpsStatus', 'otherFault', 'spareAvailable', 'action', 'scrapReason',
-      'partReplaced', 'partModelSerial', 'partSource', 'faultyGoesTo', 'faultDescription', 'faultyPartSerial', 'partsJson', 'issues',
+      'partReplaced', 'partModelSerial', 'partSource', 'faultyGoesTo', 'faultDescription', 'faultyPartSerial', 'partsJson', 'issues', 'diagFault',
       'unitModel', 'unitSerial', 'unitInvoice', 'unitDate', 'resolvedBy', 'resolvedAt',
       'outStatus', 'outRequestedBy', 'outRequestedAt', 'outApprovedBy', 'outApprovedAt', 'outReason',
       'returnDate', 'returnTo', 'dcNo', 'dispatchedBy', 'dispatchedAt',
@@ -300,6 +300,8 @@ var RMACore = (function () {
   // Keys are the Category names in the Masters tab (matched without regard to capitals).
   var ISSUE_SPARE = { 'MC': ['Yes', 'No'], 'PDU': ['Yes', 'No'], 'PATCH PANEL': ['Yes', 'No'],
     'SFP': ['No'], 'TESTERS': ['No'], 'TOOLS': ['No'] };
+  // Categories where spare is always No need a fault description in Diagnosis (SFP, TESTERS, TOOLS).
+  function needsDiagFault(cat) { var s = issueCategory(cat); return !!s && s.length === 1 && s[0] === 'No'; }
   function issueCategory(cat) { var k = str(cat).toUpperCase(); return ISSUE_SPARE.hasOwnProperty(k) ? ISSUE_SPARE[k] : null; }
   function allowedActions(d) {
     if (issueCategory(d.category)) return d.spareAvailable === 'Yes' ? [ACT.REPAIR] : d.spareAvailable === 'No' ? [ACT.UNIT] : [];
@@ -523,9 +525,10 @@ var RMACore = (function () {
       var issues = str(f.issues).split(',').map(function (i) { return i.trim(); }).filter(Boolean);
       if (!issues.length) throw new Error('Tick the issues found');
       x = { category: r.category, warranty: r.warranty, fullDeviceBurnt: '', mbStatus: '', smpsStatus: '', otherFault: '', issues: issues.join(', '),
-        spareAvailable: spares.length === 1 ? spares[0] : oneOf(str(f.spareAvailable), spares, 'Spare available') };
+        spareAvailable: spares.length === 1 ? spares[0] : oneOf(str(f.spareAvailable), spares, 'Spare available'),
+        diagFault: needsDiagFault(r.category) ? req(f.diagFault, 'Fault description') : '' };
     } else {
-    x = { fullDeviceBurnt: oneOf(str(f.fullDeviceBurnt), ['Yes', 'No'], 'Full Device Burnt'), warranty: r.warranty, issues: '' };
+    x = { fullDeviceBurnt: oneOf(str(f.fullDeviceBurnt), ['Yes', 'No'], 'Full Device Burnt'), warranty: r.warranty, issues: '', diagFault: '' };
     if (x.fullDeviceBurnt === 'No') {
       x.mbStatus = oneOf(str(f.mbStatus), ['Working', 'Issue'], 'Motherboard status');
       x.smpsStatus = oneOf(str(f.smpsStatus), ['Working', 'Issue'], 'SMPS status');
@@ -537,7 +540,7 @@ var RMACore = (function () {
     var allowed = allowedActions(x);
     var action = spares ? allowed[0] : oneOf(str(f.action), allowed, 'Action');
     var patch = { checkedDate: str(f.checkedDate), checkedBy: u.username, fullDeviceBurnt: x.fullDeviceBurnt, mbStatus: x.mbStatus,
-      smpsStatus: x.smpsStatus, otherFault: x.otherFault, issues: x.issues, spareAvailable: x.spareAvailable, action: action, scrapReason: '',
+      smpsStatus: x.smpsStatus, otherFault: x.otherFault, issues: x.issues, diagFault: x.diagFault, spareAvailable: x.spareAvailable, action: action, scrapReason: '',
       unitApprovedBy: '', unitApproverName: '', unitRemarks: '',
       physicalCheck: phys.checks.join(', '), physicalRemarks: phys.remarks };
     if (action === ACT.UNIT && unitNeedsApproval(x)) {
@@ -701,7 +704,8 @@ var RMACore = (function () {
       if (!p.dcNo) p.dcNo = p.unitInvoice;
       if (p.oldDeviceStatus === ACT.SCRAP) {
         addScrap(db, u, 'RMA', r.rmaNo, 'Device', r.model + ' · ' + r.serial,
-          'Unit replaced (' + (r.unitApprovedBy || 'special approval') + ')' + (r.unitRemarks ? ' – ' + r.unitRemarks : ''));
+          (r.diagFault ? 'Unit replaced – ' + r.diagFault :
+          'Unit replaced (' + (r.unitApprovedBy || 'special approval') + ')' + (r.unitRemarks ? ' – ' + r.unitRemarks : '')));
       }
     }
     if (bool(r.engineerClosed)) { p.status = S.CLOSED; p.closedAt = nowIso(); }
@@ -983,7 +987,7 @@ var RMACore = (function () {
     }
   }
 
-  return { handle: handle, setup: setup, issueCategory: issueCategory, ISSUE_SPARE: ISSUE_SPARE, partsNeeded: partsNeeded, PART_TYPES: PART_TYPES, NO_PART: NO_PART, READ_ACTIONS: READ_ACTIONS, SCRAP_DISPOSAL_DAYS: SCRAP_DISPOSAL_DAYS, SCR: SCR, pendingAlert: pendingAlert, SCHEMA: SCHEMA, S: S, ACT: ACT, ROLES: ROLES,
+  return { handle: handle, setup: setup, issueCategory: issueCategory, needsDiagFault: needsDiagFault, ISSUE_SPARE: ISSUE_SPARE, partsNeeded: partsNeeded, PART_TYPES: PART_TYPES, NO_PART: NO_PART, READ_ACTIONS: READ_ACTIONS, SCRAP_DISPOSAL_DAYS: SCRAP_DISPOSAL_DAYS, SCR: SCR, pendingAlert: pendingAlert, SCHEMA: SCHEMA, S: S, ACT: ACT, ROLES: ROLES,
     NO_ISSUES: NO_ISSUES, PHOTO_MAX_BYTES: PHOTO_MAX_BYTES, PHOTO_MAX_COUNT: PHOTO_MAX_COUNT,
     allowedActions: allowedActions, unitNeedsApproval: unitNeedsApproval, UNIT_APPROVERS: UNIT_APPROVERS, hashPw: hashPw, DEFAULT_MASTERS: DEFAULT_MASTERS, PENDING_ALERT_DAYS: PENDING_ALERT_DAYS };
 })();

@@ -590,7 +590,9 @@
       return field('Issues found (' + r.category + ')', chips('issues', issueList(r.category), r.issues), { req: true, full: true }) +
         (spares.length === 1 ? F('Spare available', inp('spareAvailable', spares[0], { ro: true }), { auto: true, hint: 'Always No for ' + r.category }) :
           F('Spare available', sel('spareAvailable', spares, r.spareAvailable), { req: true })) +
-        F('Action', inp('actionShow', '', { ro: true }), { auto: true });
+        F('Action', inp('actionShow', '', { ro: true }), { auto: true }) +
+        (RMACore.needsDiagFault(r.category) ? F('Fault description', ta('diagFault', r.diagFault, { ph: 'Describe the fault found' }), { req: true, full: true,
+          hint: 'Shown at Resolution and Dispatch; used as the scrap reason if the old device is scrapped' }) : '');
     }
     var body = '<div class="note info"><b>' + esc(r.rmaNo) + '</b> · ' + esc(r.category) + ' · ' + esc(r.model) + ' · ' + esc(r.serial) + ' · <b>' + esc(r.warranty) + '</b> (from Inward)<br>Complaint: ' + esc(r.complaint) + '</div>' +
       '<h3 class="sec">1 · Physical examination <span class="hint">(before diagnosis)</span></h3><div class="form-grid">' +
@@ -700,6 +702,7 @@
     var unit = r.action === ACT.UNIT, stock = [];
     if (!unit) { try { stock = (await API.call('stock.report')).summary.filter(function (s) { return s.balance > 0; }); } catch (e) {} }
     var body = '<div class="note info"><b>' + esc(r.rmaNo) + '</b> · ' + esc(r.model) + ' · ' + esc(r.serial) + '<br>Action: <b>' + esc(r.action) + '</b>' +
+      (r.issues ? '<br>Issues: <b>' + esc(r.issues) + '</b>' : '') + (r.diagFault ? '<br>Fault: ' + esc(r.diagFault) : '') +
       (unit && r.unitApprovedBy ? '<br>Special approval: <b>' + esc(r.unitApprovedBy) + ' – ' + esc(r.unitApproverName) + '</b> · ' + esc(r.unitRemarks) : '') + '</div>';
     if (unit) {
       body += '<div class="form-grid">' + F('Unit replacement model', models(r.category).length ? sel('unitModel', models(r.category), r.unitModel || r.model) : inp('unitModel', r.unitModel || r.model, { ph: 'Type the model no' }), { req: true }) +
@@ -809,7 +812,7 @@
   };
   function dispForm(r, el) {
     var unit = r.outStatus === 'Unit replacement' || r.action === ACT.UNIT, scrap = r.outStatus === 'Scrap';
-    var body = '<div class="note info"><b>' + esc(r.rmaNo) + '</b> · ' + esc(r.model) + ' · ' + esc(r.serial) + ' · ' + esc(r.customer) + ' · status <b>' + esc(r.outStatus) + '</b></div>' +
+    var body = '<div class="note info"><b>' + esc(r.rmaNo) + '</b> · ' + esc(r.model) + ' · ' + esc(r.serial) + ' · ' + esc(r.customer) + ' · status <b>' + esc(r.outStatus) + '</b>' + (r.diagFault ? '<br>Fault: ' + esc(r.diagFault) : '') + '</div>' +
       (scrap ? '<div class="note warn">This product was scrapped. No return is needed – save to close the case. Return date and DC no are optional.</div>' : '') +
       '<div class="form-grid">' + F('Return date', inp('returnDate', today(), { type: 'date' }), { req: !scrap }) +
       F('Return to', inp('returnTo', scrap ? 'Scrapped – not returned' : r.receivedFrom + ' · ' + r.branch, { ro: scrap }), { auto: true }) +
@@ -1128,7 +1131,7 @@
           ['Category', r.category], ['Model', r.model], ['Serial no', r.serial], ['Warranty', r.warranty], ['Accessories', r.accReceived === 'Yes' ? r.accessories : 'None'], ['Complaint', r.complaint], ['Coordinator', nameOf(r.createdBy)]]) +
         (r.rmaInBy ? '<h2 style="margin-top:16px">RMA In</h2>' + kv([['By', nameOf(r.rmaInBy)], ['At', fmtDate(r.rmaInAt)], ['Reject reason', r.rmaInReason]]) : '') +
         (r.physicalCheck ? '<h2 style="margin-top:16px">Physical examination</h2>' + kv([['Check points', r.physicalCheck], ['Remarks', r.physicalRemarks]]) + photoLinks(r.physicalPhotos) : '') +
-        (r.checkedBy ? '<h2 style="margin-top:16px">Diagnosis</h2>' + kv([['Checked', fmtDate(r.checkedDate)], ['By', nameOf(r.checkedBy)], ['Issues', r.issues], ['Full Device Burnt', r.fullDeviceBurnt], ['Motherboard', r.mbStatus],
+        (r.checkedBy ? '<h2 style="margin-top:16px">Diagnosis</h2>' + kv([['Checked', fmtDate(r.checkedDate)], ['By', nameOf(r.checkedBy)], ['Issues', r.issues], ['Fault description', r.diagFault], ['Full Device Burnt', r.fullDeviceBurnt], ['Motherboard', r.mbStatus],
           ['SMPS', r.smpsStatus], ['Other fault', r.otherFault], ['Spare available', r.spareAvailable], ['Action', r.action], ['Scrap reason', r.scrapReason],
           ['Unit approved by', r.unitApprovedBy ? r.unitApprovedBy + ' – ' + r.unitApproverName : ''], ['Approval remarks', r.unitRemarks]]) : '') +
         (r.resolvedBy && r.partsJson ? '<h2 style="margin-top:16px">Resolution</h2>' + kv([['By', nameOf(r.resolvedBy)], ['At', fmtDate(r.resolvedAt)]]) +
