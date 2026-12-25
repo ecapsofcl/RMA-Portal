@@ -525,8 +525,7 @@ var RMACore = (function () {
       var issues = str(f.issues).split(',').map(function (i) { return i.trim(); }).filter(Boolean);
       if (!issues.length) throw new Error('Tick the issues found');
       x = { category: r.category, warranty: r.warranty, fullDeviceBurnt: '', mbStatus: '', smpsStatus: '', otherFault: '', issues: issues.join(', '),
-        spareAvailable: spares.length === 1 ? spares[0] : oneOf(str(f.spareAvailable), spares, 'Spare available'),
-        diagFault: needsDiagFault(r.category) ? req(f.diagFault, 'Fault description') : '' };
+        spareAvailable: spares.length === 1 ? spares[0] : oneOf(str(f.spareAvailable), spares, 'Spare available'), diagFault: '' };
     } else {
     x = { fullDeviceBurnt: oneOf(str(f.fullDeviceBurnt), ['Yes', 'No'], 'Full Device Burnt'), warranty: r.warranty, issues: '', diagFault: '' };
     if (x.fullDeviceBurnt === 'No') {
@@ -597,6 +596,7 @@ var RMACore = (function () {
     var f = d.fields || {}, p = { resolvedBy: u.username, resolvedAt: nowIso() };
     if (r.action === ACT.UNIT) {
       p.unitModel = req(f.unitModel, 'Unit replacement model');
+      p.diagFault = req(f.diagFault, 'Fault description');   // why the unit is replaced; used as scrap reason if the old device is scrapped
       p.outStatus = 'Unit replacement';
     } else {
       var need = partsNeeded(r), given = Array.isArray(f.parts) ? f.parts : [f];

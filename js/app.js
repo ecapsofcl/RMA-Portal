@@ -590,9 +590,7 @@
       return field('Issues found (' + r.category + ')', chips('issues', issueList(r.category), r.issues), { req: true, full: true }) +
         (spares.length === 1 ? F('Spare available', inp('spareAvailable', spares[0], { ro: true }), { auto: true, hint: 'Always No for ' + r.category }) :
           F('Spare available', sel('spareAvailable', spares, r.spareAvailable), { req: true })) +
-        F('Action', inp('actionShow', '', { ro: true }), { auto: true }) +
-        (RMACore.needsDiagFault(r.category) ? F('Fault description', ta('diagFault', r.diagFault, { ph: 'Describe the fault found' }), { req: true, full: true,
-          hint: 'Shown at Resolution and Dispatch; used as the scrap reason if the old device is scrapped' }) : '');
+        F('Action', inp('actionShow', '', { ro: true }), { auto: true });
     }
     var body = '<div class="note info"><b>' + esc(r.rmaNo) + '</b> · ' + esc(r.category) + ' · ' + esc(r.model) + ' · ' + esc(r.serial) + ' · <b>' + esc(r.warranty) + '</b> (from Inward)<br>Complaint: ' + esc(r.complaint) + '</div>' +
       '<h3 class="sec">1 · Physical examination <span class="hint">(before diagnosis)</span></h3><div class="form-grid">' +
@@ -702,12 +700,14 @@
     var unit = r.action === ACT.UNIT, stock = [];
     if (!unit) { try { stock = (await API.call('stock.report')).summary.filter(function (s) { return s.balance > 0; }); } catch (e) {} }
     var body = '<div class="note info"><b>' + esc(r.rmaNo) + '</b> · ' + esc(r.model) + ' · ' + esc(r.serial) + '<br>Action: <b>' + esc(r.action) + '</b>' +
-      (r.issues ? '<br>Issues: <b>' + esc(r.issues) + '</b>' : '') + (r.diagFault ? '<br>Fault: ' + esc(r.diagFault) : '') +
+      (r.issues ? '<br>Issues: <b>' + esc(r.issues) + '</b>' : '') +
       (unit && r.unitApprovedBy ? '<br>Special approval: <b>' + esc(r.unitApprovedBy) + ' – ' + esc(r.unitApproverName) + '</b> · ' + esc(r.unitRemarks) : '') + '</div>';
     if (unit) {
       body += '<div class="form-grid">' + F('Unit replacement model', models(r.category).length ? sel('unitModel', models(r.category), r.unitModel || r.model) : inp('unitModel', r.unitModel || r.model, { ph: 'Type the model no' }), { req: true }) +
         F('New device serial no', inp('x1', 'Entered by coordinator', { dis: true })) + F('Invoice / DC no', inp('x2', 'Entered by coordinator', { dis: true })) +
-        F('Invoice / DC date', inp('x3', 'Entered by coordinator', { dis: true })) + '</div>' +
+        F('Invoice / DC date', inp('x3', 'Entered by coordinator', { dis: true })) +
+        F('Fault description', ta('diagFault', r.diagFault, { ph: 'Describe the fault found in the device' }), { req: true, full: true,
+          hint: 'Shown at Dispatch; used as the scrap reason if the old device is scrapped' }) + '</div>' +
         '<div class="note warn">Select the replacement model and complete the case. The coordinator enters the new device serial no, Invoice/DC no and date, and the old device status (Return as-is or Scrap) at Product Dispatch.</div>';
     } else {
       var need = RMACore.partsNeeded(r);
@@ -1131,14 +1131,14 @@
           ['Category', r.category], ['Model', r.model], ['Serial no', r.serial], ['Warranty', r.warranty], ['Accessories', r.accReceived === 'Yes' ? r.accessories : 'None'], ['Complaint', r.complaint], ['Coordinator', nameOf(r.createdBy)]]) +
         (r.rmaInBy ? '<h2 style="margin-top:16px">RMA In</h2>' + kv([['By', nameOf(r.rmaInBy)], ['At', fmtDate(r.rmaInAt)], ['Reject reason', r.rmaInReason]]) : '') +
         (r.physicalCheck ? '<h2 style="margin-top:16px">Physical examination</h2>' + kv([['Check points', r.physicalCheck], ['Remarks', r.physicalRemarks]]) + photoLinks(r.physicalPhotos) : '') +
-        (r.checkedBy ? '<h2 style="margin-top:16px">Diagnosis</h2>' + kv([['Checked', fmtDate(r.checkedDate)], ['By', nameOf(r.checkedBy)], ['Issues', r.issues], ['Fault description', r.diagFault], ['Full Device Burnt', r.fullDeviceBurnt], ['Motherboard', r.mbStatus],
+        (r.checkedBy ? '<h2 style="margin-top:16px">Diagnosis</h2>' + kv([['Checked', fmtDate(r.checkedDate)], ['By', nameOf(r.checkedBy)], ['Issues', r.issues], ['Full Device Burnt', r.fullDeviceBurnt], ['Motherboard', r.mbStatus],
           ['SMPS', r.smpsStatus], ['Other fault', r.otherFault], ['Spare available', r.spareAvailable], ['Action', r.action], ['Scrap reason', r.scrapReason],
           ['Unit approved by', r.unitApprovedBy ? r.unitApprovedBy + ' – ' + r.unitApproverName : ''], ['Approval remarks', r.unitRemarks]]) : '') +
         (r.resolvedBy && r.partsJson ? '<h2 style="margin-top:16px">Resolution</h2>' + kv([['By', nameOf(r.resolvedBy)], ['At', fmtDate(r.resolvedAt)]]) +
           table([{ label: 'For', key: 'from' }, { label: 'Part replaced', key: 'partReplaced' }, { label: 'Source', key: 'partSource' }, { label: 'New part', key: 'partModelSerial' },
             { label: 'Faulty part', key: 'faultyPartSerial' }, { label: 'Goes to', key: 'faultyGoesTo' }, { label: 'Fault description', key: 'faultDescription' }], JSON.parse(r.partsJson)) : '') +
         (r.resolvedBy && !r.partsJson ? '<h2 style="margin-top:16px">Resolution</h2>' + kv([['By', nameOf(r.resolvedBy)], ['Part replaced', r.partReplaced], ['Part model + serial', r.partModelSerial], ['Part source', r.partSource],
-          ['Faulty part goes to', r.faultyGoesTo], ['Fault description', r.faultDescription], ['Faulty part', r.faultyPartSerial], ['Unit model', r.unitModel]]) : '') +
+          ['Faulty part goes to', r.faultyGoesTo], ['Fault description', r.faultDescription], ['Faulty part', r.faultyPartSerial], ['Unit model', r.unitModel], ['Fault description', r.diagFault]]) : '') +
         (r.outRequestedBy ? '<h2 style="margin-top:16px">Outward & dispatch</h2>' + kv([['Outward by', nameOf(r.outRequestedBy)], ['Out status', r.outStatus], ['Approved by', nameOf(r.outApprovedBy)], ['Reject reason', r.outReason],
           ['Return date', fmtDate(r.returnDate)], ['Return to', r.returnTo], ['DC no', r.dcNo], ['New device serial', r.unitSerial], ['Invoice / DC', (r.unitDocType ? r.unitDocType + ' ' : '') + (r.unitInvoice || '')], ['Invoice / DC date', fmtDate(r.unitDate)],
           ['Old device status', r.oldDeviceStatus], ['Closed', fmtDate(r.closedAt)]]) : '') +
