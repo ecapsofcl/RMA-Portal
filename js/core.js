@@ -78,6 +78,7 @@ var RMACore = (function () {
     'Model:PDU': ['NF-PS-3S-5A', 'NF-PS-6S-5A', 'NF-PS-6S-5/15A-MCB', 'NF-PS-10S-5A', 'NF-PS-10S-5-15A-MCB', 'NF-PS-12S-5A', 'NF-PS-12S-5-15A-MCB'],
     // Issues to tick in Diagnosis for categories that do not use the switch check (Full Device Burnt / Motherboard / SMPS).
     'Issue:MC': ['Power adaptor issue', 'Power pin issue', 'Not powering ON', 'Data not transferring', 'SFP port issue', 'LAN port issue', 'TX not working', 'RX not working', 'Hanging issue'],
+    'Issue:NF-MC-14CHASSIS': ['SMPS issue'],   // extra issue for this model only (parent = model no), added to the MC list
     'Issue:SFP': ['Hanging', 'Not working', 'Latency issue'],
     'Issue:PDU': ['Fuse burnt', 'Resistor issue', 'Power switch issue', '3 pin broken', 'Cable burnt', 'Socket issue', 'MCB issue'],
     'Issue:PATCH PANEL': ['Port pin issue'],
